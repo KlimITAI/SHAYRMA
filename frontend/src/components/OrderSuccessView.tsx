@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
+import { useModalBehavior } from '../hooks/useModalBehavior';
 import { Armchair, CheckCircle2, Clock, MapPin, Phone, ShoppingBag } from 'lucide-react';
 import { SPOT_ADDRESS } from '../data/menu';
 import type { SubmittedOrder } from '../types/menu';
@@ -12,23 +13,11 @@ interface OrderSuccessViewProps {
 export function OrderSuccessView({ order, onReset }: OrderSuccessViewProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!order) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    buttonRef.current?.focus();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onReset();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [order, onReset]);
+  useModalBehavior({
+    isOpen: order !== null,
+    onClose: onReset,
+    initialFocusRef: buttonRef,
+  });
 
   if (!order) return null;
 

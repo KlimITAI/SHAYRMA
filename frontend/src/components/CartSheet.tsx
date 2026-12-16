@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Armchair,
   Clock,
@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { DRINK_ITEMS, READY_TIME_OPTIONS, SPOT_ADDRESS } from '../data/menu';
+import { useModalBehavior } from '../hooks/useModalBehavior';
 import { useCart } from '../state/CartContext';
 import { calculateItemTotal, formatPriceRub, isValidPhoneNumber } from '../utils/menuLogic';
 
@@ -39,22 +40,11 @@ function CartSheetBody({
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    closeBtnRef.current?.focus();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [onClose]);
+  useModalBehavior({
+    isOpen: true,
+    onClose,
+    initialFocusRef: closeBtnRef,
+  });
 
   const getDrinkQty = (drinkId: string) =>
     state.drinkLines.find((line) => line.drink.id === drinkId)?.quantity ?? 0;

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { useModalBehavior } from '../hooks/useModalBehavior';
 import { Check, Crown, Minus, Plus, X } from 'lucide-react';
 import { ADDON_ITEMS, SHAWARMA_IMAGES } from '../data/menu';
 import type { AddonItem, ShawarmaItem } from '../types/menu';
@@ -55,28 +56,12 @@ function CustomizeSheetBody({
   const [removedIngredients, setRemovedIngredients] = useState<string[]>([]);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    closeBtnRef.current?.focus();
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (disableEscape) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [disableEscape, onClose]);
+  useModalBehavior({
+    isOpen: true,
+    onClose,
+    initialFocusRef: closeBtnRef,
+    disableEscape,
+  });
 
   const availableAddons = getAddonsForShawarma(item.id, ADDON_ITEMS);
   const selectedAddons = availableAddons.filter((addon) => selectedAddonIds.includes(addon.id));

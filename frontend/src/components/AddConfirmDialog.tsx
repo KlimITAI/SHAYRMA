@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
+import { useModalBehavior } from '../hooks/useModalBehavior';
 import { Check, ShoppingBag, X } from 'lucide-react';
 import { SHAWARMA_IMAGES } from '../data/menu';
 import type { AddonItem, ShawarmaItem } from '../types/menu';
@@ -20,20 +21,12 @@ interface AddConfirmDialogProps {
 export function AddConfirmDialog({ pending, onCancel, onConfirm }: AddConfirmDialogProps) {
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!pending) return;
-    confirmBtnRef.current?.focus();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [pending, onCancel]);
+  useModalBehavior({
+    isOpen: pending !== null,
+    onClose: onCancel,
+    initialFocusRef: confirmBtnRef,
+    lockScroll: false,
+  });
 
   if (!pending) return null;
 

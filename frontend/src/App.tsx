@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AboutSpotModal } from './components/AboutSpotModal';
 import { AddConfirmDialog, type PendingCartAddition } from './components/AddConfirmDialog';
 import { CartSheet } from './components/CartSheet';
@@ -29,9 +29,14 @@ function AppShell() {
 
   const isInsideMessenger = platform === 'telegram' || platform === 'max';
 
-  const scrollToMenu = () => {
+  const scrollToMenu = useCallback(() => {
     document.getElementById('menu')?.scrollIntoView({ behavior: 'smooth' });
-  };
+  }, []);
+
+  const closeAbout = useCallback(() => setIsAboutOpen(false), []);
+  const closeCustomize = useCallback(() => setCustomizingItem(null), []);
+  const cancelPending = useCallback(() => setPendingAddition(null), []);
+  const closeCart = useCallback(() => setIsCartOpen(false), []);
 
   const handleConfirmAddition = (pending: PendingCartAddition) => {
     actions.addShawarma(
@@ -96,14 +101,14 @@ function AppShell() {
 
         <AboutSpotModal
           isOpen={isAboutOpen}
-          onClose={() => setIsAboutOpen(false)}
+          onClose={closeAbout}
           onGoToMenu={scrollToMenu}
         />
 
         <CustomizeSheet
           item={customizingItem}
           disableEscape={pendingAddition !== null}
-          onClose={() => setCustomizingItem(null)}
+          onClose={closeCustomize}
           onAdd={(item, quantity, addons, removedIngredients) =>
             setPendingAddition({
               item,
@@ -116,13 +121,13 @@ function AppShell() {
 
         <AddConfirmDialog
           pending={pendingAddition}
-          onCancel={() => setPendingAddition(null)}
+          onCancel={cancelPending}
           onConfirm={handleConfirmAddition}
         />
 
         <CartSheet
           isOpen={isCartOpen}
-          onClose={() => setIsCartOpen(false)}
+          onClose={closeCart}
           onBrowseMenu={scrollToMenu}
         />
 

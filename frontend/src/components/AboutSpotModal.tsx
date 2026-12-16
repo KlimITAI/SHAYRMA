@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useModalBehavior } from '../hooks/useModalBehavior';
 import {
   Armchair,
   Clock,
@@ -45,22 +46,11 @@ function AboutSpotModalBody({
   });
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    closeBtnRef.current?.focus();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [onClose]);
+  useModalBehavior({
+    isOpen: true,
+    onClose,
+    initialFocusRef: closeBtnRef,
+  });
 
   useEffect(() => {
     if (isPaused) return;
