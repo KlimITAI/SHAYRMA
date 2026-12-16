@@ -38,11 +38,21 @@ async function tgCall(method, body) {
 }
 
 async function setupBot() {
-  const me = await tgCall('getMe', {});
-  await tgCall('deleteWebhook', { drop_pending_updates: false });
-  await tgCall('setMyCommands', buildCommandsPayload());
-  await tgCall('setChatMenuButton', buildMenuButtonPayload(MINI_APP_URL));
-  console.log(`Bot ready: @${me.username} (${me.first_name}) -> ${MINI_APP_URL}`);
+  // Retry transient TLS resets so the polling bot survives flaky tunnel startups.
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    try {
+      const me = await tgCall('getMe', {});
+      await tgCall('deleteWebhook', { drop_pending_updates: false });
+      await tgCall('setMyCommands', buildCommandsPayload());
+      await tgCall('setChatMenuButton', buildMenuButtonPayload(MINI_APP_URL));
+      console.log(`Bot ready: @${me.username} (${me.first_name}) -> ${MINI_APP_URL}`);
+      return;
+    } catch (error) {
+      console.error('Setup error (retrying in 2s):', error instanceof Error ? error.message : String(error));
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
 }
 
 async function pollUpdates() {
