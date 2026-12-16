@@ -70,31 +70,72 @@ export function setStoredSessionToken(token: string): void {
   }
 }
 
+const RETRYABLE_HTTP_STATUSES = new Set([408, 502, 503, 504]);
+
+function isIdempotentRequest(path: string, method?: string): boolean {
+  const normalizedMethod = (method || 'GET').toUpperCase();
+  return normalizedMethod === 'GET' || path === '/api/auth/session';
+}
+
+async function waitMs(ms: number): Promise<void> {
+  await new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+}
+
+class HttpStatusError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'HttpStatusError';
+  }
+}
+
 async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs = 10000): Promise<T> {
   const base = resolveApiBaseUrl();
   const token = getStoredSessionToken();
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const canRetry = isIdempotentRequest(path, options.method) && !options.signal;
+  const maxAttempts = canRetry ? 3 : 1;
 
-  try {
-    const res = await fetch(`${base}${path}`, {
-      ...options,
-      signal: options.signal || controller.signal,
-      headers: {
-        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(options.headers || {}),
-      },
-    });
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error || `Ошибка запроса (${res.status})`);
+    try {
+      const res = await fetch(`${base}${path}`, {
+        ...options,
+        signal: options.signal || controller.signal,
+        headers: {
+          ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(base.includes('.loca.lt') ? { 'bypass-tunnel-reminder': 'true' } : {}),
+          ...(options.headers || {}),
+        },
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (canRetry && RETRYABLE_HTTP_STATUSES.has(res.status) && attempt + 1 < maxAttempts) {
+          await waitMs(350 * (attempt + 1));
+          continue;
+        }
+        throw new HttpStatusError(data?.error || `Ошибка запроса (${res.status})`, res.status);
+      }
+      return data as T;
+    } catch (error) {
+      const isAbort = error instanceof Error && error.name === 'AbortError';
+      const isHttp = error instanceof HttpStatusError;
+      if (canRetry && !isAbort && !isHttp && attempt + 1 < maxAttempts) {
+        await waitMs(350 * (attempt + 1));
+        continue;
+      }
+      throw error;
+    } finally {
+      globalThis.clearTimeout(timer);
     }
-    return data as T;
-  } finally {
-    window.clearTimeout(timer);
   }
+
+  throw new Error('Не удалось выполнить запрос');
 }
 
 export interface BootstrapResponse {

@@ -8,16 +8,30 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
   let stopped = false;
 
   async function tgCall(method, body) {
-    const res = await fetchFn(`https://api.telegram.org/bot${config.telegramBotToken}/${method}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json();
-    if (!data.ok) {
-      throw new Error(`Telegram ${method}: ${data.description || 'unknown error'}`);
+    let lastErr;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetchFn(`https://api.telegram.org/bot${config.telegramBotToken}/${method}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          throw new Error(`Telegram ${method}: ${data.description || 'unknown error'}`);
+        }
+        return data.result;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt === 0 && !stopped && !msg.startsWith('Telegram ')) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        throw err;
+      }
     }
-    return data.result;
+    throw lastErr;
   }
 
   async function maxCall(method, pathAndQuery, body) {
@@ -44,6 +58,11 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
         const me = await tgCall('getMe', {});
         await tgCall('setMyCommands', buildCommandsPayload());
         await tgCall('setChatMenuButton', buildMenuButtonPayload(config.miniAppUrl));
+        const currentBtn = await tgCall('getChatMenuButton', {}).catch(() => null);
+        if (currentBtn?.web_app?.url !== config.miniAppUrl) {
+          await tgCall('setChatMenuButton', { menu_button: { type: 'default' } }).catch(() => null);
+          await tgCall('setChatMenuButton', buildMenuButtonPayload(config.miniAppUrl));
+        }
 
         if (config.botMode === 'webhook' && config.publicUrl) {
           await tgCall('setWebhook', {
