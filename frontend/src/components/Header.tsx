@@ -1,0 +1,69 @@
+import { ChevronRight, ShoppingBag } from 'lucide-react';
+import logoPopoutImg from '../assets/logo-popout.png';
+
+interface HeaderProps {
+  cartItemsCount: number;
+  onOpenAbout: () => void;
+  onOpenCart: () => void;
+}
+
+export function Header({ cartItemsCount, onOpenAbout, onOpenCart }: HeaderProps) {
+  return (
+    <header className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110]/94 px-4 py-2 backdrop-blur-md sm:rounded-t-[32px]">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onOpenAbout}
+          aria-label="О шаурмичной Любо-Шаурма и фото заведения"
+          className="group flex min-h-[48px] min-w-0 cursor-pointer items-center gap-2.5 rounded-2xl pr-2 text-left transition-colors duration-150 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
+        >
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-visible">
+            <img
+              src={logoPopoutImg}
+              alt="Логотип Любо-Шаурма"
+              width={56}
+              height={56}
+              className="h-full w-full object-contain drop-shadow-[0_3px_10px_rgba(0,0,0,0.55)] transition-transform duration-200 group-hover:scale-105"
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1">
+              <span className="font-display truncate text-[16px] font-extrabold tracking-tight text-[#F7F2EA]">
+                Любо-Шаурма
+              </span>
+              <ChevronRight
+                className="h-4 w-4 shrink-0 text-[#9B9184] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#E5A93C]"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[12px] font-medium text-[#B9B0A4]">
+              <span
+                className="inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse"
+                aria-hidden="true"
+              />
+              <span className="truncate tabular-nums">Работаем • 10:00 – 21:00</span>
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCart}
+          aria-label={
+            cartItemsCount > 0
+              ? `Открыть корзину, товаров: ${cartItemsCount}`
+              : 'Открыть корзину'
+          }
+          className="relative inline-flex h-11 min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] px-3 text-[#F7F2EA] transition-colors duration-150 hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.97]"
+        >
+          <ShoppingBag className="h-5 w-5" aria-hidden="true" />
+          {cartItemsCount > 0 ? (
+            <span className="ml-1.5 inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#C8232C] px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums">
+              {cartItemsCount}
+            </span>
+          ) : null}
+        </button>
+      </div>
+    </header>
+  );
+}

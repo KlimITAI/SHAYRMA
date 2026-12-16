@@ -1,0 +1,196 @@
+{
+  "brand": {
+    "name": "Любо-Шаурма",
+    "address": {
+      "short": "г. Осинники, ул. Ленина, 106/2",
+      "full": "улица Ленина, 106/2, Осинники, Кемеровская область — Кузбасс, 652805",
+      "city": "Осинники",
+      "street": "улица Ленина, 106/2",
+      "region": "Кемеровская область — Кузбасс",
+      "postalCode": "652805"
+    },
+    "taglines": [
+      "Казачий размах, сочный вкус!",
+      "7 видов шаурмы — от классики до авторских вкусов",
+      "Выбирай свою Любо!"
+    ],
+    "workingHours": {
+      "label": "Ежедневно с 10:00 до 21:00",
+      "open": "10:00",
+      "close": "21:00",
+      "note": "На черновом мокапе указано до 22:00 — требуется подтверждение заказчика"
+    }
+  },
+  "shawarma": [
+    {
+      "id": "lyubo-klassika",
+      "order": 1,
+      "name": "Любо-Классика",
+      "shortName": "Классика",
+      "weightGrams": 400,
+      "priceRub": 350,
+      "ingredients": [
+        "Курица-гриль",
+        "овощная смесь 80 г",
+        "помидор",
+        "спелый огурец",
+        "фирменный соус"
+      ],
+      "nutritionPer100g": {
+        "protein": 7.7,
+        "fat": 4.7,
+        "carbs": 12.2,
+        "kcal": 122
+      },
+      "badges": []
+    },
+    {
+      "id": "lyubo-syrno-slivochnaya",
+      "order": 2,
+      "name": "Любо-Сырно-Сливочная",
+      "shortName": "Сырно-Сливочная",
+      "weightGrams": 430,
+      "priceRub": 380,
+      "ingredients": [
+        "Курица-гриль",
+        "овощная смесь 80 г",
+        "помидор",
+        "сливочно-сырный соус",
+        "сыр"
+      ],
+      "nutritionPer100g": {
+        "protein": 9.9,
+        "fat": 6.5,
+        "carbs": 11.9,
+        "kcal": 139
+      },
+      "badges": []
+    },
+    {
+      "id": "lyubo-ostraya",
+      "order": 3,
+      "name": "Любо-Острая",
+      "shortName": "Острая",
+      "weightGrams": 420,
+      "priceRub": 370,
+      "ingredients": [
+        "Курица-гриль",
+        "овощная смесь 80 г",
+        "помидор",
+        "острый Казачий соус"
+      ],
+      "nutritionPer100g": {
+        "protein": 7.4,
+        "fat": 5.3,
+        "carbs": 12.3,
+        "kcal": 124
+      },
+      "badges": ["spicy"]
+    },
+    {
+      "id": "lyubo-hrustyaschaya",
+      "order": 4,
+      "name": "Любо-Хрустящая",
+      "shortName": "Хрустящая",
+      "weightGrams": 380,
+      "priceRub": 380,
+      "ingredients": [
+        "Курица-гриль",
+        "овощная смесь 80 г",
+        "помидор",
+        "пикантные солёные огурцы",
+        "маринованный лук",
+        "сухарики",
+        "фирменный соус"
+      ],
+      "nutritionPer100g": {
+        "protein": 7.2,
+        "fat": 6.0,
+        "carbs": 12.6,
+        "kcal": 138
+      },
+      "badges": []
+    },
+    {
+      "id": "lyubo-koreyskaya",
+      "order": 5,
+      "name": "Любо-Корейская",
+      "shortName": "Корейская",
+      "weightGrams": 450,
+      "priceRub": 380,
+      "ingredients": [
+        "Курица-гриль",
+        "овощная смесь 80 г",
+        "корейская морковь",
+        "помидор",
+        "острый Казачий соус"
+      ],
+      "nutritionPer100g": {
+        "protein": 7.9,
+        "fat": 5.8,
+        "carbs": 13.8,
+        "kcal": 140
+      },
+      "badges": ["spicy"]
+    },
+    {
+      "id": "lyubo-ananasovaya",
+      "order": 6,
+      "name": "Любо-Ананасовая",
+      "shortName": "Ананасовая",
+      "weightGrams": 450,
+      "priceRub": 390,
+      "ingredients": [
+        "Курица-гриль",
+        "овощная смесь 80 г",
+        "помидор",
+        "ананас",
+        "фирменный соус"
+      ],
+      "nutritionPer100g": {
+        "protein": 7.6,
+        "fat": 5.1,
+        "carbs": 14.1,
+        "kcal": 136
+      },
+      "badges": []
+    },
+    {
+      "id": "lyubo-kazachya",
+      "order": 7,
+      "name": "Любо-Казачья",
+      "shortName": "Казачья",
+      "weightGrams": 560,
+      "priceRub": 470,
+      "ingredients": [
+        "Двойная курица",
+        "овощная смесь 80 г",
+        "помидор",
+        "маринованный лук",
+        "фирменный соус"
+      ],
+      "nutritionPer100g": {
+        "protein": 6.6,
+        "fat": 4.8,
+        "carbs": 15.6,
+        "kcal": 130
+      },
+      "badges": ["hit"]
+    }
+  ],
+  "addons": [
+    { "id": "double-meat", "name": "Двойное мясо", "priceRub": 120 },
+    { "id": "cheese", "name": "Сыр", "priceRub": 60 },
+    { "id": "fries-inside", "name": "Картофель фри внутрь", "priceRub": 70 },
+    { "id": "jalapeno", "name": "Халапеньо", "priceRub": 30 },
+    { "id": "pickles", "name": "Солёные огурцы", "priceRub": 30 },
+    { "id": "korean-carrot", "name": "Корейская морковь", "priceRub": 30 },
+    { "id": "pineapple", "name": "Ананас", "priceRub": 30 },
+    { "id": "sauce-extra", "name": "Соус отдельно", "priceRub": 30 },
+    { "id": "pickled-onion", "name": "Маринованный лук", "priceRub": 20 }
+  ],
+  "drinks": [
+    { "id": "tea", "name": "Чай (в ассортименте)", "priceRub": 80 },
+    { "id": "coffee-3in1", "name": "Кофе 3 в 1", "priceRub": 80 }
+  ]
+}

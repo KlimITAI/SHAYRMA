@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  buildCommandsPayload,
+  buildMenuButtonPayload,
+  buildWelcomePayload,
+} from './botLogic.mjs';
+
+describe('botLogic', () => {
+  it('builds welcome message with web_app inline button for any chat', () => {
+    const payload = buildWelcomePayload(12345, 'https://example.trycloudflare.com');
+    assert.equal(payload.chat_id, 12345);
+    assert.match(payload.text, /Любо-Шаурма/);
+    assert.match(payload.text, /Ленина, 106\/2/);
+    assert.equal(
+      payload.reply_markup.inline_keyboard[0][0].web_app.url,
+      'https://example.trycloudflare.com',
+    );
+  });
+
+  it('builds persistent chat menu button pointing to web_app URL', () => {
+    const payload = buildMenuButtonPayload('https://example.trycloudflare.com');
+    assert.equal(payload.menu_button.type, 'web_app');
+    assert.equal(payload.menu_button.web_app.url, 'https://example.trycloudflare.com');
+  });
+
+  it('builds /start command payload', () => {
+    const payload = buildCommandsPayload();
+    assert.equal(payload.commands.length, 1);
+    assert.equal(payload.commands[0].command, 'start');
+  });
+});

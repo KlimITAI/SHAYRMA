@@ -1,0 +1,195 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Montserrat", system-ui, -apple-system, sans-serif;
+  --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
+  --color-bg-outer: #0b0a09;
+  --color-bg-app: #121110;
+  --color-surface-card: #1c1a18;
+  --color-surface-elevated: #24211e;
+  --color-brand-red: #c8232c;
+  --color-brand-red-hover: #da2b35;
+  --color-brand-amber: #e5a93c;
+  --color-brand-cream: #f6efe2;
+  --color-text-primary: #f7f2ea;
+  --color-text-secondary: #b9b0a4;
+  --color-text-muted: #9b9184;
+}
+
+:root {
+  color-scheme: dark;
+  scroll-behavior: smooth;
+  scroll-padding-top: 76px;
+  scrollbar-width: thin;
+  scrollbar-color: #2b2723 transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2b2723;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3d3731;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--color-bg-outer);
+  color: var(--color-text-primary);
+  margin: 0;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Touch optimization & scrollbar polish */
+button,
+[role="button"],
+a,
+input,
+label {
+  touch-action: manipulation;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Subtle animations */
+@keyframes sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes drift-a {
+  0% {
+    transform: scale(1.02) translate3d(0%, 0%, 0);
+  }
+  100% {
+    transform: scale(1.06) translate3d(-1.6%, -0.8%, 0);
+  }
+}
+
+@keyframes drift-b {
+  0% {
+    transform: scale(1.05) translate3d(-1.2%, 0.6%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(1.2%, -0.8%, 0);
+  }
+}
+
+@keyframes drift-c {
+  0% {
+    transform: scale(1.02) translate3d(1%, -0.6%, 0);
+  }
+  100% {
+    transform: scale(1.06) translate3d(-1%, 0.8%, 0);
+  }
+}
+
+@keyframes warm-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.6;
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-fade-in {
+  animation: fade-in 180ms ease-out forwards;
+}
+
+.animate-pop-in {
+  animation: pop-in 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-drift-a {
+  animation: drift-a 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.animate-drift-b {
+  animation: drift-b 20s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.animate-drift-c {
+  animation: drift-c 22s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.animate-warm-breathe {
+  animation: warm-breathe 7s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    scroll-behavior: auto;
+  }
+  .animate-sheet-up,
+  .animate-fade-in,
+  .animate-pop-in,
+  .animate-drift-a,
+  .animate-drift-b,
+  .animate-drift-c,
+  .animate-warm-breathe,
+  .animate-pulse {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -1,0 +1,15 @@
+# Secrets and local environment files
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Dependencies and build outputs
+node_modules/
+**/node_modules/
+frontend/dist/
+**/*.tsbuildinfo
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db
