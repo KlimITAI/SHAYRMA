@@ -1,0 +1,265 @@
+import type {
+  AddonItem,
+  AddonRecipeRow,
+  AuthUser,
+  BackendOrder,
+  DrinkItem,
+  EveningReport,
+  IngredientStock,
+  MenuRecipeRow,
+  ReadyTimeMinutes,
+  ShawarmaItem,
+  ShopSchedule,
+  ShopSettings,
+  StaffMember,
+} from '../types/menu';
+import type { PlatformAuthPayload } from '../utils/platformBridge';
+
+const TOKEN_STORAGE_KEY = 'lyubo_session_token';
+
+export function resolveApiBaseUrl(): string {
+  if (typeof window !== 'undefined') {
+    const queryApi = new URLSearchParams(window.location.search).get('api');
+    if (queryApi) {
+      return queryApi.replace(/\/+$/, '');
+    }
+  }
+  const envUrl = import.meta.env.VITE_API_URL as string | undefined;
+  return envUrl ? envUrl.replace(/\/+$/, '') : '';
+}
+
+export function getStoredSessionToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredSessionToken(token: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted WebViews
+  }
+}
+
+async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const base = resolveApiBaseUrl();
+  const token = getStoredSessionToken();
+
+  const res = await fetch(`${base}${path}`, {
+    ...options,
+    headers: {
+      ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    },
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Ошибка запроса (${res.status})`);
+  }
+  return data as T;
+}
+
+export interface BootstrapResponse {
+  settings: ShopSettings;
+  schedule: ShopSchedule;
+  menuItems: ShawarmaItem[];
+  addons: AddonItem[];
+  drinks: DrinkItem[];
+  me: AuthUser | null;
+}
+
+export const apiClient = {
+  bootstrap: () => apiRequest<BootstrapResponse>('/api/bootstrap'),
+
+  authenticatePlatform: async (payload: PlatformAuthPayload) => {
+    const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/session', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setStoredSessionToken(data.token);
+    return data;
+  },
+
+  adminLogin: async (passcode: string) => {
+    const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/admin-login', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    });
+    setStoredSessionToken(data.token);
+    return data;
+  },
+
+  getMyOrders: () => apiRequest<{ orders: BackendOrder[] }>('/api/orders/my'),
+
+  createOrder: (body: {
+    phone: string;
+    fulfillment: 'pickup' | 'dine_in';
+    requestedWaitMinutes: ReadyTimeMinutes;
+    comment: string;
+    items: Array<{
+      kind: 'shawarma' | 'drink';
+      itemId: string;
+      quantity: number;
+      addonIds: string[];
+      removedIngredients: string[];
+    }>;
+  }) =>
+    apiRequest<{ order: BackendOrder }>('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getKitchenOrders: (status = 'active') =>
+    apiRequest<{ orders: BackendOrder[] }>(`/api/kitchen/orders?status=${encodeURIComponent(status)}`),
+
+  setWaitTime: (waitMinutes: ReadyTimeMinutes) =>
+    apiRequest<{ waitMinutes: ReadyTimeMinutes }>('/api/kitchen/wait-time', {
+      method: 'PATCH',
+      body: JSON.stringify({ waitMinutes }),
+    }),
+
+  toggleStopList: (kind: 'menu' | 'addon' | 'drink', id: string, inStopList: boolean) =>
+    apiRequest<{ ok: boolean }>('/api/kitchen/stop-list', {
+      method: 'PATCH',
+      body: JSON.stringify({ kind, id, inStopList }),
+    }),
+
+  createWindowOrder: (body: {
+    customerName?: string;
+    fulfillment: 'pickup' | 'dine_in';
+    requestedWaitMinutes: ReadyTimeMinutes;
+    comment: string;
+    items: Array<{
+      kind: 'shawarma' | 'drink';
+      itemId: string;
+      quantity: number;
+      addonIds: string[];
+      removedIngredients: string[];
+    }>;
+  }) =>
+    apiRequest<{ order: BackendOrder }>('/api/kitchen/orders/window', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  acceptOrder: (orderId: number) =>
+    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/accept`, { method: 'POST' }),
+
+  delayOrder: (orderId: number, extraMinutes = 15) =>
+    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/delay`, {
+      method: 'POST',
+      body: JSON.stringify({ extraMinutes }),
+    }),
+
+  readyOrder: (orderId: number) =>
+    apiRequest<{ order: BackendOrder; inventoryDeductedNow: boolean }>(
+      `/api/kitchen/orders/${orderId}/ready`,
+      { method: 'POST' },
+    ),
+
+  cancelOrder: (orderId: number) =>
+    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/cancel`, { method: 'POST' }),
+
+  createFakeTestOrder: () =>
+    apiRequest<{ order: BackendOrder }>('/api/admin/test-order', { method: 'POST' }),
+
+  getAdminOrders: (params: { status?: string; source?: string; dateFrom?: string; dateTo?: string }) => {
+    const query = new URLSearchParams();
+    if (params.status) query.set('status', params.status);
+    if (params.source) query.set('source', params.source);
+    if (params.dateFrom) query.set('dateFrom', params.dateFrom);
+    if (params.dateTo) query.set('dateTo', params.dateTo);
+    return apiRequest<{ orders: BackendOrder[] }>(`/api/admin/orders?${query.toString()}`);
+  },
+
+  getEveningReport: (dateFrom?: string, dateTo?: string) => {
+    const query = new URLSearchParams();
+    if (dateFrom) query.set('dateFrom', dateFrom);
+    if (dateTo) query.set('dateTo', dateTo);
+    return apiRequest<EveningReport>(`/api/admin/inventory/report?${query.toString()}`);
+  },
+
+  restockIngredient: (body: {
+    ingredientId: string;
+    amount: number;
+    unit: 'g' | 'kg';
+    mode: 'set_morning' | 'add';
+    note?: string;
+  }) =>
+    apiRequest<{ ingredient: IngredientStock }>('/api/admin/inventory/restock', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getAdminCatalog: () =>
+    apiRequest<{
+      menuItems: ShawarmaItem[];
+      addons: AddonItem[];
+      drinks: DrinkItem[];
+      ingredients: IngredientStock[];
+      menuRecipes: MenuRecipeRow[];
+      addonRecipes: AddonRecipeRow[];
+    }>('/api/admin/catalog'),
+
+  saveMenuItem: (item: Partial<ShawarmaItem> & { id?: string }) =>
+    item.id
+      ? apiRequest<{ item: ShawarmaItem }>(`/api/admin/menu-items/${item.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(item),
+        })
+      : apiRequest<{ item: ShawarmaItem }>('/api/admin/menu-items', {
+          method: 'POST',
+          body: JSON.stringify(item),
+        }),
+
+  deleteMenuItem: (id: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/menu-items/${id}`, { method: 'DELETE' }),
+
+  saveAddon: (addon: AddonItem) =>
+    apiRequest<{ addon: AddonItem }>(`/api/admin/addons/${addon.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(addon),
+    }),
+
+  saveDrink: (drink: DrinkItem) =>
+    apiRequest<{ drink: DrinkItem }>(`/api/admin/drinks/${drink.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(drink),
+    }),
+
+  saveMenuRecipe: (menuItemId: string, rows: Array<{ ingredientId: string; grams: number; exclusionLabel: string | null }>) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/recipes/menu/${menuItemId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ rows }),
+    }),
+
+  saveAddonRecipe: (addonId: string, rows: Array<{ ingredientId: string; grams: number }>) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/recipes/addon/${addonId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ rows }),
+    }),
+
+  getStaff: () => apiRequest<{ staff: StaffMember[] }>('/api/admin/staff'),
+
+  saveStaff: (member: { platform: 'telegram' | 'max'; platformUserId: string; firstName: string; role: 'cook' | 'admin' }) =>
+    apiRequest<{ member: StaffMember }>('/api/admin/staff', {
+      method: 'POST',
+      body: JSON.stringify(member),
+    }),
+
+  revokeStaff: (platform: string, platformUserId: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/staff/${encodeURIComponent(platform)}/${encodeURIComponent(platformUserId)}`, {
+      method: 'DELETE',
+    }),
+};

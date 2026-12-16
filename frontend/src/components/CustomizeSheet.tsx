@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import { Check, Crown, Minus, Plus, X } from 'lucide-react';
-import { ADDON_ITEMS, SHAWARMA_IMAGES } from '../data/menu';
+import { ADDON_ITEMS, HERO_IMAGE, SHAWARMA_IMAGES } from '../data/menu';
 import type { AddonItem, ShawarmaItem } from '../types/menu';
 import {
   calculateItemTotal,
@@ -12,6 +12,7 @@ import {
 
 interface CustomizeSheetProps {
   item: ShawarmaItem | null;
+  addonsCatalog?: readonly AddonItem[];
   disableEscape?: boolean;
   onClose: () => void;
   onAdd: (
@@ -24,6 +25,7 @@ interface CustomizeSheetProps {
 
 export function CustomizeSheet({
   item,
+  addonsCatalog = ADDON_ITEMS,
   disableEscape = false,
   onClose,
   onAdd,
@@ -33,6 +35,7 @@ export function CustomizeSheet({
     <CustomizeSheetBody
       key={item.id}
       item={item}
+      addonsCatalog={addonsCatalog}
       disableEscape={disableEscape}
       onClose={onClose}
       onAdd={onAdd}
@@ -42,11 +45,13 @@ export function CustomizeSheet({
 
 function CustomizeSheetBody({
   item,
+  addonsCatalog,
   disableEscape,
   onClose,
   onAdd,
 }: {
   item: ShawarmaItem;
+  addonsCatalog: readonly AddonItem[];
   disableEscape: boolean;
   onClose: () => void;
   onAdd: CustomizeSheetProps['onAdd'];
@@ -63,7 +68,10 @@ function CustomizeSheetBody({
     disableEscape,
   });
 
-  const availableAddons = getAddonsForShawarma(item.id, ADDON_ITEMS);
+  const availableAddons = getAddonsForShawarma(
+    item.id,
+    addonsCatalog.filter((a) => !a.inStopList),
+  );
   const selectedAddons = availableAddons.filter((addon) => selectedAddonIds.includes(addon.id));
   const totalPrice = calculateItemTotal(item.priceRub, selectedAddons, quantity);
 
@@ -100,7 +108,7 @@ function CustomizeSheetBody({
         <div className="flex shrink-0 items-start gap-3.5 border-b border-white/[0.06] p-4">
           <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-[#141210]">
             <img
-              src={SHAWARMA_IMAGES[item.imageKey]}
+              src={item.imageUrl || SHAWARMA_IMAGES[item.imageKey] || HERO_IMAGE}
               alt={item.name}
               width={80}
               height={80}

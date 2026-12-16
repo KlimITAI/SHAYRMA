@@ -88,10 +88,15 @@ export function OrderSuccessView({ order, onReset }: OrderSuccessViewProps) {
                   : `Ждём в зале: ${SPOT_ADDRESS.pickupHint}`}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 tabular-nums">
-              <Phone className="h-3.5 w-3.5 shrink-0 text-[#E5A93C]" aria-hidden="true" />
-              <span>Телефон: {order.phone}</span>
-            </div>
+            {order.phone ? (
+              <div className="flex items-center gap-1.5 tabular-nums">
+                <Phone className="h-3.5 w-3.5 shrink-0 text-[#E5A93C]" aria-hidden="true" />
+                <span>Телефон: {order.phone}</span>
+              </div>
+            ) : null}
+            {order.comment ? (
+              <div className="text-[12px] text-[#E5A93C]">Комментарий: {order.comment}</div>
+            ) : null}
           </div>
         </div>
 

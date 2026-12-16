@@ -1,13 +1,47 @@
-import { ChevronRight, ShoppingBag } from 'lucide-react';
+import { ChevronRight, ClipboardList, Flame, Shield, ShoppingBag, Store } from 'lucide-react';
 import logoPopoutImg from '../assets/logo-popout.png';
+import type { ShopSchedule, UserRole } from '../types/menu';
+
+export type ActiveAppView = 'storefront' | 'kitchen' | 'admin';
 
 interface HeaderProps {
   cartItemsCount: number;
+  myOrdersCount: number;
+  role: UserRole;
+  activeView: ActiveAppView;
+  schedule: ShopSchedule | null;
+  waitMinutes: number;
+  onSelectView: (view: ActiveAppView) => void;
   onOpenAbout: () => void;
   onOpenCart: () => void;
+  onOpenMyOrders: () => void;
 }
 
-export function Header({ cartItemsCount, onOpenAbout, onOpenCart }: HeaderProps) {
+export function Header({
+  cartItemsCount,
+  myOrdersCount,
+  role,
+  activeView,
+  schedule,
+  waitMinutes,
+  onSelectView,
+  onOpenAbout,
+  onOpenCart,
+  onOpenMyOrders,
+}: HeaderProps) {
+  const canSeeKitchen = role === 'cook' || role === 'admin';
+  const canSeeAdmin = role === 'admin';
+  const acceptingOnline = schedule ? schedule.isAcceptingOnlineOrders : true;
+  const statusDotClass = acceptingOnline
+    ? 'bg-emerald-400 animate-pulse'
+    : 'bg-amber-400';
+
+  const statusText = schedule
+    ? acceptingOnline
+      ? `Работаем · ~${waitMinutes} мин`
+      : `Онлайн-заказ до ${schedule.cutoffLabel}`
+    : `Работаем • 10:00 – 21:00`;
+
   return (
     <header className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110]/94 px-4 py-2 backdrop-blur-md sm:rounded-t-[32px]">
       <div className="flex items-center justify-between gap-2">
@@ -38,32 +72,101 @@ export function Header({ cartItemsCount, onOpenAbout, onOpenCart }: HeaderProps)
             </div>
             <div className="mt-0.5 flex items-center gap-1.5 text-[12px] font-medium text-[#B9B0A4]">
               <span
-                className="inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse"
+                className={`inline-block h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
                 aria-hidden="true"
               />
-              <span className="truncate tabular-nums">Работаем • 10:00 – 21:00</span>
+              <span className="truncate tabular-nums">{statusText}</span>
             </div>
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenCart}
-          aria-label={
-            cartItemsCount > 0
-              ? `Открыть корзину, товаров: ${cartItemsCount}`
-              : 'Открыть корзину'
-          }
-          className="relative inline-flex h-11 min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] px-3 text-[#F7F2EA] transition-colors duration-150 hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.97]"
-        >
-          <ShoppingBag className="h-5 w-5" aria-hidden="true" />
-          {cartItemsCount > 0 ? (
-            <span className="ml-1.5 inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#C8232C] px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums">
-              {cartItemsCount}
-            </span>
+        <div className="flex items-center gap-1.5">
+          {myOrdersCount > 0 ? (
+            <button
+              type="button"
+              onClick={onOpenMyOrders}
+              aria-label={`Мои заказы (${myOrdersCount})`}
+              className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#1C1A18] px-2.5 text-[12px] font-semibold text-[#E5A93C] transition-colors hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
+            >
+              <ClipboardList className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden xs:inline sm:inline">Заказы</span>
+              <span className="rounded-full bg-[#E5A93C]/20 px-1.5 py-0.5 text-[11px] font-bold tabular-nums">
+                {myOrdersCount}
+              </span>
+            </button>
           ) : null}
-        </button>
+
+          <button
+            type="button"
+            onClick={onOpenCart}
+            aria-label={
+              cartItemsCount > 0
+                ? `Открыть корзину, товаров: ${cartItemsCount}`
+                : 'Открыть корзину'
+            }
+            className="relative inline-flex h-11 min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] px-3 text-[#F7F2EA] transition-colors duration-150 hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.97]"
+          >
+            <ShoppingBag className="h-5 w-5" aria-hidden="true" />
+            {cartItemsCount > 0 ? (
+              <span className="ml-1.5 inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#C8232C] px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums">
+                {cartItemsCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
       </div>
+
+      {canSeeKitchen ? (
+        <nav
+          aria-label="Переключение рабочего режима"
+          className="mt-2 grid grid-cols-3 gap-1.5 rounded-2xl bg-[#1A1816] p-1"
+        >
+          <button
+            type="button"
+            onClick={() => onSelectView('storefront')}
+            className={
+              activeView === 'storefront'
+                ? 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C] px-2 text-[12px] font-bold text-white'
+                : 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-semibold text-[#B9B0A4] hover:bg-white/[0.04]'
+            }
+          >
+            <Store className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Витрина</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectView('kitchen')}
+            className={
+              activeView === 'kitchen'
+                ? 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C] px-2 text-[12px] font-bold text-white'
+                : 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-semibold text-[#B9B0A4] hover:bg-white/[0.04]'
+            }
+          >
+            <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Экран кухни</span>
+          </button>
+
+          {canSeeAdmin ? (
+            <button
+              type="button"
+              onClick={() => onSelectView('admin')}
+              className={
+                activeView === 'admin'
+                  ? 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#E5A93C] px-2 text-[12px] font-extrabold text-[#121110]'
+                  : 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-semibold text-[#B9B0A4] hover:bg-white/[0.04]'
+              }
+            >
+              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Админ-панель</span>
+            </button>
+          ) : (
+            <div className="flex items-center justify-center text-[11px] font-medium text-[#70675D]">
+              Повар
+            </div>
+          )}
+        </nav>
+      ) : null}
     </header>
   );
 }

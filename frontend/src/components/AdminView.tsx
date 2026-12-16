@@ -1,0 +1,89 @@
+import { useState } from 'react';
+import { Boxes, ClipboardList, FlaskConical, Users, Utensils } from 'lucide-react';
+import { AdminInventoryTab } from './admin/AdminInventoryTab';
+import { AdminMenuRecipesTab } from './admin/AdminMenuRecipesTab';
+import { AdminOrdersTab } from './admin/AdminOrdersTab';
+import { AdminStaffTab } from './admin/AdminStaffTab';
+
+type AdminTabId = 'orders' | 'inventory' | 'menu' | 'staff';
+
+interface AdminViewProps {
+  refreshKey: number;
+  onCreateFakeTestOrder: () => Promise<void>;
+  onCatalogChanged: () => Promise<void>;
+}
+
+const ADMIN_TABS: Array<{ id: AdminTabId; label: string; icon: typeof ClipboardList }> = [
+  { id: 'orders', label: 'Заказы', icon: ClipboardList },
+  { id: 'inventory', label: 'Склад и отчёт', icon: Boxes },
+  { id: 'menu', label: 'Меню и техкарты', icon: Utensils },
+  { id: 'staff', label: 'Персонал', icon: Users },
+];
+
+export function AdminView({
+  refreshKey,
+  onCreateFakeTestOrder,
+  onCatalogChanged,
+}: AdminViewProps) {
+  const [activeTab, setActiveTab] = useState<AdminTabId>('orders');
+  const [testingOrder, setTestingOrder] = useState(false);
+
+  return (
+    <div className="px-4 py-4 space-y-4">
+      <div className="rounded-2xl border border-white/[0.06] bg-[#1C1A18] p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 className="font-display text-[19px] font-black text-[#F7F2EA]">Админ-панель</h1>
+            <p className="text-[12px] text-[#9B9184]">Управление точкой, складом, рецептами и доступами</p>
+          </div>
+
+          <button
+            type="button"
+            disabled={testingOrder}
+            onClick={async () => {
+              setTestingOrder(true);
+              try {
+                await onCreateFakeTestOrder();
+              } finally {
+                setTestingOrder(false);
+              }
+            }}
+            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#E5A93C] px-3 text-[12px] font-extrabold text-[#121110] hover:bg-[#f0b74d] disabled:opacity-50"
+          >
+            <FlaskConical className="h-4 w-4" aria-hidden="true" />
+            <span>Тест: создать фейковый онлайн-заказ</span>
+          </button>
+        </div>
+
+        <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+          {ADMIN_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={
+                  active
+                    ? 'inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-3.5 text-[12.5px] font-bold text-white'
+                    : 'inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3.5 text-[12.5px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
+                }
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {activeTab === 'orders' ? <AdminOrdersTab refreshKey={refreshKey} /> : null}
+      {activeTab === 'inventory' ? <AdminInventoryTab refreshKey={refreshKey} /> : null}
+      {activeTab === 'menu' ? (
+        <AdminMenuRecipesTab refreshKey={refreshKey} onCatalogChanged={onCatalogChanged} />
+      ) : null}
+      {activeTab === 'staff' ? <AdminStaffTab refreshKey={refreshKey} /> : null}
+    </div>
+  );
+}

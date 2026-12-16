@@ -1,6 +1,11 @@
 import { Armchair, Timer } from 'lucide-react';
+import type { ReadyTimeMinutes } from '../types/menu';
 
-export function InfoStrip() {
+interface InfoStripProps {
+  waitMinutes: ReadyTimeMinutes;
+}
+
+export function InfoStrip({ waitMinutes }: InfoStripProps) {
   return (
     <section className="px-4 pt-2.5" aria-label="Преимущества заказа">
       <div className="grid grid-cols-2 gap-2">
@@ -9,7 +14,7 @@ export function InfoStrip() {
             <Timer className="h-4 w-4" aria-hidden="true" />
           </div>
           <p className="text-[12px] font-medium leading-tight text-[#EFE8DC]">
-            Заберите за 15 мин без очереди
+            Заберите за {waitMinutes} мин без очереди
           </p>
         </div>
 

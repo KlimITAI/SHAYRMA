@@ -1,5 +1,5 @@
 import { Crown, Flame, Plus, SlidersHorizontal } from 'lucide-react';
-import { SHAWARMA_IMAGES } from '../data/menu';
+import { HERO_IMAGE, SHAWARMA_IMAGES } from '../data/menu';
 import type { ShawarmaItem } from '../types/menu';
 import { formatDecimalRu, formatPriceRub } from '../utils/menuLogic';
 
@@ -18,7 +18,7 @@ export function MenuCard({
   onCustomize,
   onQuickAdd,
 }: MenuCardProps) {
-  const imageSrc = SHAWARMA_IMAGES[item.imageKey];
+  const imageSrc = item.imageUrl || SHAWARMA_IMAGES[item.imageKey] || HERO_IMAGE;
 
   return (
     <article

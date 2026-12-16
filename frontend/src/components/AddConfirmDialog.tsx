@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import { Check, ShoppingBag, X } from 'lucide-react';
-import { SHAWARMA_IMAGES } from '../data/menu';
+import { HERO_IMAGE, SHAWARMA_IMAGES } from '../data/menu';
 import type { AddonItem, ShawarmaItem } from '../types/menu';
 import { calculateItemTotal, formatPriceRub } from '../utils/menuLogic';
 
@@ -75,7 +75,7 @@ export function AddConfirmDialog({ pending, onCancel, onConfirm }: AddConfirmDia
         <div id="add-confirm-desc" className="mt-4 rounded-2xl bg-[#141210] p-3.5">
           <div className="flex items-start gap-3">
             <img
-              src={SHAWARMA_IMAGES[pending.item.imageKey]}
+              src={pending.item.imageUrl || SHAWARMA_IMAGES[pending.item.imageKey] || HERO_IMAGE}
               alt={pending.item.name}
               width={56}
               height={56}

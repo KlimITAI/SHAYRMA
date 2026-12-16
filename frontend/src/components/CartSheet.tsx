@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import {
+  AlertCircle,
   Armchair,
   Clock,
   Coffee,
   CupSoda,
   MapPin,
+  MessageSquareText,
   Minus,
   Phone,
   Plus,
@@ -15,28 +17,60 @@ import {
 import { DRINK_ITEMS, READY_TIME_OPTIONS, SPOT_ADDRESS } from '../data/menu';
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import { useCart } from '../state/CartContext';
+import type { DrinkItem, MiniAppPlatform, ShopSchedule } from '../types/menu';
 import { calculateItemTotal, formatPriceRub, isValidPhoneNumber } from '../utils/menuLogic';
 
 interface CartSheetProps {
   isOpen: boolean;
+  drinksCatalog?: readonly DrinkItem[];
+  platform?: MiniAppPlatform;
+  schedule?: ShopSchedule | null;
+  onSubmitOrder: () => Promise<void>;
   onClose: () => void;
   onBrowseMenu: () => void;
 }
 
-export function CartSheet({ isOpen, onClose, onBrowseMenu }: CartSheetProps) {
+export function CartSheet({
+  isOpen,
+  drinksCatalog = DRINK_ITEMS,
+  platform = 'web',
+  schedule = null,
+  onSubmitOrder,
+  onClose,
+  onBrowseMenu,
+}: CartSheetProps) {
   if (!isOpen) return null;
-  return <CartSheetBody onClose={onClose} onBrowseMenu={onBrowseMenu} />;
+  return (
+    <CartSheetBody
+      drinksCatalog={drinksCatalog}
+      platform={platform}
+      schedule={schedule}
+      onSubmitOrder={onSubmitOrder}
+      onClose={onClose}
+      onBrowseMenu={onBrowseMenu}
+    />
+  );
 }
 
 function CartSheetBody({
+  drinksCatalog,
+  platform,
+  schedule,
+  onSubmitOrder,
   onClose,
   onBrowseMenu,
 }: {
+  drinksCatalog: readonly DrinkItem[];
+  platform: MiniAppPlatform;
+  schedule: ShopSchedule | null;
+  onSubmitOrder: () => Promise<void>;
   onClose: () => void;
   onBrowseMenu: () => void;
 }) {
   const { state, actions, meta } = useCart();
   const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
 
@@ -49,14 +83,34 @@ function CartSheetBody({
   const getDrinkQty = (drinkId: string) =>
     state.drinkLines.find((line) => line.drink.id === drinkId)?.quantity ?? 0;
 
-  const handleConfirm = () => {
-    if (!isValidPhoneNumber(state.phone)) {
-      setPhoneError('Укажите номер телефона для связи (минимум 10 цифр)');
-      phoneInputRef.current?.focus();
+  const isPhoneRequired = platform === 'web';
+  const isAcceptingOnline = schedule ? schedule.isAcceptingOnlineOrders : true;
+  const availableDrinks = drinksCatalog.filter((d) => !d.inStopList);
+
+  const handleConfirm = async () => {
+    setSubmitError(null);
+    if (!isAcceptingOnline) {
+      setSubmitError(schedule?.blockedReason || 'Онлайн-заказы сейчас закрыты');
       return;
     }
-    actions.submitOrder();
-    onClose();
+
+    if (isPhoneRequired || state.phone.trim().length > 0) {
+      if (!isValidPhoneNumber(state.phone)) {
+        setPhoneError('Укажите номер телефона для связи (минимум 10 цифр)');
+        phoneInputRef.current?.focus();
+        return;
+      }
+    }
+
+    setIsSubmitting(true);
+    try {
+      await onSubmitOrder();
+      onClose();
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Не удалось оформить заказ');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -204,7 +258,7 @@ function CartSheetBody({
                 Добавить напиток к заказу
               </h3>
               <div className="space-y-2">
-                {DRINK_ITEMS.map((drink) => {
+                {availableDrinks.map((drink) => {
                   const qty = getDrinkQty(drink.id);
                   const DrinkIcon = drink.id === 'tea' ? CupSoda : Coffee;
                   return (
@@ -345,16 +399,19 @@ function CartSheetBody({
               </div>
             </div>
 
-            {/* Required phone number */}
-            <div className="pb-2">
+            {/* Phone number */}
+            <div>
               <label
                 htmlFor="order-phone"
                 className="mb-1.5 flex items-center justify-between text-[14px] font-bold text-[#F7F2EA]"
               >
                 <span>
-                  Номер телефона <span className="text-[#FF7A80]">*</span>
+                  Номер телефона{' '}
+                  {isPhoneRequired ? <span className="text-[#FF7A80]">*</span> : null}
                 </span>
-                <span className="text-[11.5px] font-normal text-[#9B9184]">Обязательно</span>
+                <span className="text-[11.5px] font-normal text-[#9B9184]">
+                  {isPhoneRequired ? 'Обязательно для сайта' : 'По желанию'}
+                </span>
               </label>
 
               <div className="relative">
@@ -368,7 +425,7 @@ function CartSheetBody({
                   type="tel"
                   inputMode="tel"
                   autoComplete="tel"
-                  required
+                  required={isPhoneRequired}
                   value={state.phone}
                   onChange={(event) => {
                     actions.setPhone(event.target.value);
@@ -391,10 +448,45 @@ function CartSheetBody({
                 </p>
               ) : (
                 <p id="order-phone-hint" className="mt-1.5 text-[12px] text-[#9B9184]">
-                  Нужен для подтверждения и уведомления о готовности заказа
+                  {isPhoneRequired
+                    ? 'Нужен для подтверждения и связи по заказу'
+                    : 'Уведомления о готовности придут в ваш мессенджер'}
                 </p>
               )}
             </div>
+
+            {/* Optional order comment */}
+            <div className="pb-2">
+              <label
+                htmlFor="order-comment"
+                className="mb-1.5 flex items-center justify-between text-[14px] font-bold text-[#F7F2EA]"
+              >
+                <span>Комментарий для повара</span>
+                <span className="text-[11.5px] font-normal text-[#9B9184]">Необязательно</span>
+              </label>
+              <div className="relative">
+                <MessageSquareText
+                  className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-[#9B9184]"
+                  aria-hidden="true"
+                />
+                <input
+                  id="order-comment"
+                  type="text"
+                  maxLength={160}
+                  value={state.comment}
+                  onChange={(event) => actions.setComment(event.target.value)}
+                  placeholder="Побольше соуса, подогреть и т.д."
+                  className="min-h-[46px] w-full rounded-xl bg-[#141210] py-2.5 pr-3.5 pl-10 text-[15px] text-white placeholder-[#70675D] focus:outline-none focus:ring-2 focus:ring-[#E5A93C]"
+                />
+              </div>
+            </div>
+
+            {!isAcceptingOnline || submitError ? (
+              <div className="flex items-start gap-2 rounded-xl bg-[#C8232C]/15 p-3 text-[12.5px] text-[#FFB2B6]">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF7A80]" aria-hidden="true" />
+                <span>{submitError || schedule?.blockedReason}</span>
+              </div>
+            ) : null}
 
             {/* Sticky bottom CTA */}
             <div className="sticky bottom-0 z-20 -mx-4 border-t border-white/[0.06] bg-[#1C1A18]/95 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-md">
@@ -407,10 +499,11 @@ function CartSheetBody({
 
               <button
                 type="button"
+                disabled={isSubmitting || !isAcceptingOnline}
                 onClick={handleConfirm}
-                className="flex min-h-[50px] w-full cursor-pointer items-center justify-center rounded-xl bg-[#C8232C] px-5 py-3 text-[15px] font-bold text-white shadow-lg shadow-[#C8232C]/25 transition-colors hover:bg-[#DA2B35] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
+                className="flex min-h-[50px] w-full cursor-pointer items-center justify-center rounded-xl bg-[#C8232C] px-5 py-3 text-[15px] font-bold text-white shadow-lg shadow-[#C8232C]/25 transition-colors hover:bg-[#DA2B35] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
               >
-                Подтвердить заказ
+                {isSubmitting ? 'Отправляем заказ...' : 'Подтвердить заказ'}
               </button>
             </div>
           </div>

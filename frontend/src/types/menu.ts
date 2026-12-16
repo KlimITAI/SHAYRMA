@@ -1,5 +1,10 @@
 export type FlavorCategoryId = 'all' | 'hit' | 'spicy' | 'hearty';
 
+export type MiniAppPlatform = 'telegram' | 'max' | 'web';
+export type UserRole = 'guest' | 'cook' | 'admin';
+export type OrderSource = 'telegram' | 'max' | 'web' | 'window';
+export type OrderStatus = 'pending' | 'preparing' | 'ready' | 'cancelled';
+
 export interface CategoryFilter {
   id: FlavorCategoryId;
   label: string;
@@ -26,12 +31,17 @@ export interface ShawarmaItem {
   isSpicy?: boolean;
   isHearty?: boolean;
   imageKey: string;
+  imageUrl?: string | null;
+  inStopList?: boolean;
+  sortOrder?: number;
 }
 
 export interface AddonItem {
   id: string;
   name: string;
   priceRub: number;
+  inStopList?: boolean;
+  sortOrder?: number;
 }
 
 export interface DrinkItem {
@@ -39,6 +49,8 @@ export interface DrinkItem {
   name: string;
   subtitle: string;
   priceRub: number;
+  inStopList?: boolean;
+  sortOrder?: number;
 }
 
 export interface CartShawarmaLine {
@@ -66,4 +78,126 @@ export interface SubmittedOrder {
   totalPriceRub: number;
   totalItemsCount: number;
   linesSummary: string[];
+  comment?: string;
+  status?: OrderStatus;
+  source?: OrderSource;
+}
+
+export interface AuthUser {
+  id: number;
+  platform: MiniAppPlatform;
+  platformUserId: string;
+  username: string;
+  firstName: string;
+  phone: string;
+  role: UserRole;
+  isEnvSuperAdmin?: boolean;
+}
+
+export interface ShopSettings {
+  waitMinutes: ReadyTimeMinutes;
+  openHour: number;
+  closeHour: number;
+  cutoffMinutes: number;
+  timezone: string;
+  spotAddressShort: string;
+  spotPickupHint: string;
+}
+
+export interface ShopSchedule {
+  dateStr: string;
+  currentTimeLabel: string;
+  openLabel: string;
+  closeLabel: string;
+  cutoffLabel: string;
+  cutoffMinutes: number;
+  isOpenForBusiness: boolean;
+  isAcceptingOnlineOrders: boolean;
+  blockedReason: string | null;
+}
+
+export interface BackendOrderLine {
+  kind: 'shawarma' | 'drink';
+  itemId: string;
+  name: string;
+  quantity: number;
+  unitPriceRub: number;
+  lineTotalRub: number;
+  addons: AddonItem[];
+  removedIngredients: string[];
+}
+
+export interface BackendOrder {
+  id: number;
+  orderNumber: number;
+  source: OrderSource;
+  status: OrderStatus;
+  platform: MiniAppPlatform;
+  platformUserId: string;
+  customerName: string;
+  phone: string;
+  fulfillment: FulfillmentMethod;
+  requestedWaitMinutes: ReadyTimeMinutes;
+  extraDelayMinutes: number;
+  estimatedReadyAt: string | null;
+  comment: string;
+  totalPriceRub: number;
+  items: BackendOrderLine[];
+  inventoryDeducted: boolean;
+  shiftDate: string;
+  createdAt: string;
+  acceptedAt: string | null;
+  readyAt: string | null;
+  cancelledAt: string | null;
+}
+
+export interface IngredientStock {
+  id: string;
+  name: string;
+  unit: string;
+  morningGrams: number;
+  addedTodayGrams: number;
+  deductedTodayGrams: number;
+  currentGrams: number;
+  shiftDate: string;
+}
+
+export interface MenuRecipeRow {
+  id?: number;
+  menuItemId: string;
+  ingredientId: string;
+  grams: number;
+  exclusionLabel: string | null;
+}
+
+export interface AddonRecipeRow {
+  id?: number;
+  addonId: string;
+  ingredientId: string;
+  grams: number;
+}
+
+export interface EveningReport {
+  shiftDate: string;
+  endDate: string;
+  ingredients: IngredientStock[];
+  revenue: {
+    totalRevenueRub: number;
+    onlineRevenueRub: number;
+    windowRevenueRub: number;
+    ordersCount: number;
+    onlineCount: number;
+    windowCount: number;
+    averageCheckRub: number;
+  };
+}
+
+export interface StaffMember {
+  id: number | null;
+  platform: 'telegram' | 'max' | 'web';
+  platformUserId: string;
+  username: string;
+  firstName: string;
+  role: UserRole;
+  isEnvSuperAdmin?: boolean;
 }

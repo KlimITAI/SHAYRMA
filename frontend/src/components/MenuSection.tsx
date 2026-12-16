@@ -1,4 +1,3 @@
-import { SHAWARMA_ITEMS } from '../data/menu';
 import { useCart } from '../state/CartContext';
 import type { FlavorCategoryId, ShawarmaItem } from '../types/menu';
 import { filterShawarmaItems } from '../utils/menuLogic';
@@ -6,6 +5,7 @@ import { CategoryFilters } from './CategoryFilters';
 import { MenuCard } from './MenuCard';
 
 interface MenuSectionProps {
+  menuItems: readonly ShawarmaItem[];
   selectedCategory: FlavorCategoryId;
   onSelectCategory: (category: FlavorCategoryId) => void;
   onCustomizeItem: (item: ShawarmaItem) => void;
@@ -13,13 +13,15 @@ interface MenuSectionProps {
 }
 
 export function MenuSection({
+  menuItems,
   selectedCategory,
   onSelectCategory,
   onCustomizeItem,
   onRequestQuickAdd,
 }: MenuSectionProps) {
   const { state } = useCart();
-  const visibleItems = filterShawarmaItems(SHAWARMA_ITEMS, selectedCategory);
+  const availableItems = menuItems.filter((item) => !item.inStopList);
+  const visibleItems = filterShawarmaItems(availableItems, selectedCategory);
 
   const getCountInCart = (itemId: string) => {
     let sum = 0;
@@ -41,7 +43,7 @@ export function MenuSection({
           Меню
         </h2>
         <span className="text-[12px] font-medium text-[#9B9184] tabular-nums">
-          {visibleItems.length} из {SHAWARMA_ITEMS.length} вкусов
+          {visibleItems.length} из {availableItems.length} вкусов
         </span>
       </div>
 
@@ -50,18 +52,24 @@ export function MenuSection({
         onSelectCategory={onSelectCategory}
       />
 
-      <div className="mt-3 flex flex-col gap-3">
-        {visibleItems.map((item, idx) => (
-          <MenuCard
-            key={item.id}
-            item={item}
-            cartCount={getCountInCart(item.id)}
-            priorityImage={idx < 2}
-            onCustomize={onCustomizeItem}
-            onQuickAdd={onRequestQuickAdd}
-          />
-        ))}
-      </div>
+      {visibleItems.length === 0 ? (
+        <div className="mt-4 rounded-2xl bg-[#1C1A18] p-6 text-center text-[13px] text-[#9B9184]">
+          Позиции в этой категории временно закончились
+        </div>
+      ) : (
+        <div className="mt-3 flex flex-col gap-3">
+          {visibleItems.map((item, idx) => (
+            <MenuCard
+              key={item.id}
+              item={item}
+              cartCount={getCountInCart(item.id)}
+              priorityImage={idx < 2}
+              onCustomize={onCustomizeItem}
+              onQuickAdd={onRequestQuickAdd}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 }

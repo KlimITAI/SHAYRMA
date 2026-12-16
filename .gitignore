@@ -1,8 +1,17 @@
 # Secrets and local environment files
 .env
 .env.*
+!.env.example
 **/.env
 **/.env.*
+!**/.env.example
+
+# SQLite databases & local runtime data
+*.db
+*.sqlite
+*.db-wal
+*.db-shm
+server/data/
 
 # Dependencies and build outputs
 node_modules/

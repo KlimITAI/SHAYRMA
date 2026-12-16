@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useState, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useState, type ReactNode } from 'react';
 import type {
   AddonItem,
   CartDrinkLine,
@@ -20,6 +20,7 @@ interface CartState {
   shawarmaLines: CartShawarmaLine[];
   drinkLines: CartDrinkLine[];
   phone: string;
+  comment: string;
   fulfillment: FulfillmentMethod;
   readyMinutes: ReadyTimeMinutes;
   submittedOrder: SubmittedOrder | null;
@@ -35,9 +36,16 @@ interface CartActions {
   updateShawarmaQty: (key: string, delta: number) => void;
   toggleDrinkQty: (drink: DrinkItem, delta: number) => void;
   setPhone: (phone: string) => void;
+  setComment: (comment: string) => void;
   setFulfillment: (method: FulfillmentMethod) => void;
   setReadyMinutes: (minutes: ReadyTimeMinutes) => void;
-  submitOrder: () => void;
+  completeOrderSubmission: (serverOrder?: {
+    orderNumber: number;
+    requestedWaitMinutes: ReadyTimeMinutes;
+    totalPriceRub: number;
+    status?: SubmittedOrder['status'];
+    source?: SubmittedOrder['source'];
+  }) => void;
   resetSubmittedOrder: () => void;
   clearCart: () => void;
 }
@@ -50,14 +58,25 @@ interface CartContextValue {
 
 const CartContext = createContext<CartContextValue | null>(null);
 
-export function CartProvider({ children }: { children: ReactNode }) {
+export function CartProvider({
+  children,
+  defaultWaitMinutes = 15,
+}: {
+  children: ReactNode;
+  defaultWaitMinutes?: ReadyTimeMinutes;
+}) {
   const [shawarmaLines, setShawarmaLines] = useState<CartShawarmaLine[]>([]);
   const [drinkLines, setDrinkLines] = useState<CartDrinkLine[]>([]);
   const [phone, setPhone] = useState('');
+  const [comment, setComment] = useState('');
   const [fulfillment, setFulfillment] = useState<FulfillmentMethod>('pickup');
-  const [readyMinutes, setReadyMinutes] = useState<ReadyTimeMinutes>(15);
+  const [readyMinutes, setReadyMinutes] = useState<ReadyTimeMinutes>(defaultWaitMinutes);
   const [submittedOrder, setSubmittedOrder] = useState<SubmittedOrder | null>(null);
   const [orderCounter, setOrderCounter] = useState(104);
+
+  useEffect(() => {
+    setReadyMinutes(defaultWaitMinutes);
+  }, [defaultWaitMinutes]);
 
   const addShawarma = useCallback(
     (
@@ -124,35 +143,51 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const summary = calculateCartSummary(shawarmaLines, drinkLines);
 
-  const submitOrder = useCallback(() => {
-    if (summary.totalItemsCount === 0) return;
+  const completeOrderSubmission = useCallback(
+    (serverOrder?: {
+      orderNumber: number;
+      requestedWaitMinutes: ReadyTimeMinutes;
+      totalPriceRub: number;
+      status?: SubmittedOrder['status'];
+      source?: SubmittedOrder['source'];
+    }) => {
+      if (summary.totalItemsCount === 0) return;
 
-    const linesSummary = [
-      ...shawarmaLines.map((line) => {
-        const addonText =
-          line.addons.length > 0 ? ` (+ ${line.addons.map((a) => a.name).join(', ')})` : '';
-        const removedText =
-          line.removedIngredients.length > 0
-            ? ` [${line.removedIngredients.join(', ')}]`
-            : '';
-        return `${line.item.name} ×${line.quantity}${addonText}${removedText}`;
-      }),
-      ...drinkLines.map((line) => `${line.drink.name} ×${line.quantity}`),
-    ];
+      const linesSummary = [
+        ...shawarmaLines.map((line) => {
+          const addonText =
+            line.addons.length > 0 ? ` (+ ${line.addons.map((a) => a.name).join(', ')})` : '';
+          const removedText =
+            line.removedIngredients.length > 0
+              ? ` [${line.removedIngredients.join(', ')}]`
+              : '';
+          return `${line.item.name} ×${line.quantity}${addonText}${removedText}`;
+        }),
+        ...drinkLines.map((line) => `${line.drink.name} ×${line.quantity}`),
+      ];
 
-    setSubmittedOrder({
-      orderNumber: orderCounter,
-      phone: formatPhoneDisplay(phone),
-      fulfillment,
-      readyMinutes,
-      totalPriceRub: summary.totalPriceRub,
-      totalItemsCount: summary.totalItemsCount,
-      linesSummary,
-    });
-    setOrderCounter((n) => n + 1);
-    setShawarmaLines([]);
-    setDrinkLines([]);
-  }, [drinkLines, fulfillment, orderCounter, phone, readyMinutes, shawarmaLines, summary]);
+      setSubmittedOrder({
+        orderNumber: serverOrder?.orderNumber ?? orderCounter,
+        phone: formatPhoneDisplay(phone),
+        fulfillment,
+        readyMinutes: serverOrder?.requestedWaitMinutes ?? readyMinutes,
+        totalPriceRub: serverOrder?.totalPriceRub ?? summary.totalPriceRub,
+        totalItemsCount: summary.totalItemsCount,
+        linesSummary,
+        comment: comment.trim(),
+        status: serverOrder?.status ?? 'pending',
+        source: serverOrder?.source,
+      });
+
+      if (!serverOrder) {
+        setOrderCounter((n) => n + 1);
+      }
+      setShawarmaLines([]);
+      setDrinkLines([]);
+      setComment('');
+    },
+    [comment, drinkLines, fulfillment, orderCounter, phone, readyMinutes, shawarmaLines, summary],
+  );
 
   const resetSubmittedOrder = useCallback(() => {
     setSubmittedOrder(null);
@@ -170,6 +205,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
           shawarmaLines,
           drinkLines,
           phone,
+          comment,
           fulfillment,
           readyMinutes,
           submittedOrder,
@@ -179,9 +215,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
           updateShawarmaQty,
           toggleDrinkQty,
           setPhone,
+          setComment,
           setFulfillment,
           setReadyMinutes,
-          submitOrder,
+          completeOrderSubmission,
           resetSubmittedOrder,
           clearCart,
         },
