@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { buildWelcomePayload } from '../../../bot/botLogic.mjs';
+import { buildMenuButtonPayload, buildWelcomePayload } from '../../../bot/botLogic.mjs';
 import { buildMaxWelcomePayload, extractMaxReplyTarget } from '../../../bot/maxLogic.mjs';
 
 function timingSafeSecretEqual(a, b) {
@@ -86,6 +86,10 @@ export function createBotUpdateHandler({ db, config, orderService, fetchFn = glo
           });
         }
         await sendTelegram('sendMessage', buildWelcomePayload(update.message.chat.id, config.miniAppUrl));
+        await sendTelegram('setChatMenuButton', {
+          chat_id: update.message.chat.id,
+          ...buildMenuButtonPayload(config.miniAppUrl),
+        });
       }
     },
 

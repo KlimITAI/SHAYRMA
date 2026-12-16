@@ -20,14 +20,22 @@ export function AdminInventoryTab({ refreshKey }: { refreshKey: number }) {
   const [mode, setMode] = useState<'add' | 'set_morning'>('add');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadReport = useCallback(async () => {
-    const data = await apiClient.getEveningReport();
-    setReport(data);
-    if (data.ingredients.length > 0 && !data.ingredients.some((i) => i.id === ingredientId)) {
-      setIngredientId(data.ingredients[0].id);
+    setLoadError(null);
+    try {
+      const data = await apiClient.getEveningReport();
+      setReport(data);
+      setIngredientId((prev) =>
+        data.ingredients.length > 0 && !data.ingredients.some((i) => i.id === prev)
+          ? data.ingredients[0].id
+          : prev,
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить отчёт склада');
     }
-  }, [ingredientId]);
+  }, []);
 
   useEffect(() => {
     void loadReport();
@@ -62,7 +70,20 @@ export function AdminInventoryTab({ refreshKey }: { refreshKey: number }) {
   if (!report) {
     return (
       <div className="rounded-2xl bg-[#1C1A18] p-6 text-center text-[13px] text-[#9B9184]">
-        Загружаем склад и вечерний отчёт...
+        {loadError ? (
+          <div className="space-y-3">
+            <p className="text-[#FF7A80]">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => void loadReport()}
+              className="min-h-[38px] cursor-pointer rounded-xl bg-[#C8232C] px-4 py-2 text-[12px] font-bold text-white"
+            >
+              Повторить загрузку
+            </button>
+          </div>
+        ) : (
+          'Загружаем склад и вечерний отчёт...'
+        )}
       </div>
     );
   }

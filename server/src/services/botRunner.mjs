@@ -1,4 +1,4 @@
-import { buildCommandsPayload, buildMenuButtonPayload } from '../../../bot/botLogic.mjs';
+import { buildCommandsPayload } from '../../../bot/botLogic.mjs';
 import { buildMaxCommandsPayload } from '../../../bot/maxLogic.mjs';
 
 /**
@@ -57,12 +57,8 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
       try {
         const me = await tgCall('getMe', {});
         await tgCall('setMyCommands', buildCommandsPayload());
-        await tgCall('setChatMenuButton', buildMenuButtonPayload(config.miniAppUrl));
-        const currentBtn = await tgCall('getChatMenuButton', {}).catch(() => null);
-        if (currentBtn?.web_app?.url !== config.miniAppUrl) {
-          await tgCall('setChatMenuButton', { menu_button: { type: 'default' } }).catch(() => null);
-          await tgCall('setChatMenuButton', buildMenuButtonPayload(config.miniAppUrl));
-        }
+        // Keep the global default button as 'default' so first-time users see only Start before /start.
+        await tgCall('setChatMenuButton', { menu_button: { type: 'default' } });
 
         if (config.botMode === 'webhook' && config.publicUrl) {
           await tgCall('setWebhook', {
