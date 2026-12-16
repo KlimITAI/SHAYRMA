@@ -329,7 +329,7 @@ function AppShell({
             <footer className="border-t border-white/[0.06] px-4 py-4 text-center text-[12px] text-[#9B9184]">
               <div>Любо-Шаурма • Ежедневно с 10:00 до 21:00</div>
               <div className="mt-1 text-[#B9B0A4]">{SPOT_ADDRESS.short}</div>
-              {backendOnline && platform === 'web' && role === 'guest' ? (
+              {backendOnline && role === 'guest' ? (
                 <button
                   type="button"
                   onClick={() => setIsStaffLoginOpen(true)}

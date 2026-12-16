@@ -79,10 +79,14 @@ export function createPublicRoutes({ db, config, orderService, nowFn = () => new
       return res.status(401).json({ error: 'Неверный пароль администратора' });
     }
 
+    const targetPlatform = req.authUser?.platform || 'web';
+    const targetUserId = req.authUser?.platformUserId || 'web-admin';
+    const targetName = req.authUser?.firstName || firstName;
+
     const user = await db.upsertStaffMember({
-      platform: 'web',
-      platformUserId: 'web-admin',
-      firstName,
+      platform: targetPlatform,
+      platformUserId: targetUserId,
+      firstName: targetName,
       role: 'admin',
     });
 
