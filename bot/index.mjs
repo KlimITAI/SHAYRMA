@@ -37,6 +37,8 @@ async function tgCall(method, body) {
   return data.result;
 }
 
+const BOT_API_VERSION_TAG = String(Date.now());
+
 async function setupBot() {
   // Retry transient TLS resets so the polling bot survives flaky tunnel startups.
   // eslint-disable-next-line no-constant-condition
@@ -45,8 +47,8 @@ async function setupBot() {
       const me = await tgCall('getMe', {});
       await tgCall('deleteWebhook', { drop_pending_updates: false });
       await tgCall('setMyCommands', buildCommandsPayload());
-      await tgCall('setChatMenuButton', buildMenuButtonPayload(MINI_APP_URL));
-      console.log(`Bot ready: @${me.username} (${me.first_name}) -> ${MINI_APP_URL}`);
+      await tgCall('setChatMenuButton', { menu_button: { type: 'default' } });
+      console.log(`Bot ready: @${me.username} (${me.first_name}) -> ${MINI_APP_URL} (?v=${BOT_API_VERSION_TAG})`);
       return;
     } catch (error) {
       console.error('Setup error (retrying in 2s):', error instanceof Error ? error.message : String(error));
@@ -71,8 +73,12 @@ async function pollUpdates() {
         const message = update.message;
         if (!message?.chat?.id) continue;
 
-        // Every entry path (/start or any text) routes straight to the Mini App
-        await tgCall('sendMessage', buildWelcomePayload(message.chat.id, MINI_APP_URL));
+        // Every entry path (/start or any text) routes straight to the Mini App with cache-busting timestamp
+        await tgCall('sendMessage', buildWelcomePayload(message.chat.id, MINI_APP_URL, BOT_API_VERSION_TAG));
+        await tgCall('setChatMenuButton', {
+          chat_id: message.chat.id,
+          ...buildMenuButtonPayload(MINI_APP_URL, BOT_API_VERSION_TAG),
+        });
       }
     } catch (error) {
       console.error('Polling error:', error instanceof Error ? error.message : String(error));

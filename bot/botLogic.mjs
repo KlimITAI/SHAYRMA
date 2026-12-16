@@ -7,7 +7,22 @@ export const WELCOME_TEXT = [
 
 export const MENU_CTA_LABEL = 'Открыть меню и заказать';
 
-export function buildWelcomePayload(chatId, miniAppUrl) {
+export function appendVersionParam(rawUrl, versionTag) {
+  const cleanUrl = String(rawUrl || '').trim();
+  if (!cleanUrl || !versionTag || !/^https?:\/\//i.test(cleanUrl)) {
+    return cleanUrl;
+  }
+  try {
+    const parsed = new URL(cleanUrl);
+    parsed.searchParams.set('v', String(versionTag));
+    return parsed.toString();
+  } catch {
+    return cleanUrl;
+  }
+}
+
+export function buildWelcomePayload(chatId, miniAppUrl, versionTag = '') {
+  const versionedUrl = appendVersionParam(miniAppUrl, versionTag);
   return {
     chat_id: chatId,
     text: WELCOME_TEXT,
@@ -16,7 +31,7 @@ export function buildWelcomePayload(chatId, miniAppUrl) {
         [
           {
             text: MENU_CTA_LABEL,
-            web_app: { url: miniAppUrl },
+            web_app: { url: versionedUrl },
           },
         ],
       ],
@@ -24,12 +39,13 @@ export function buildWelcomePayload(chatId, miniAppUrl) {
   };
 }
 
-export function buildMenuButtonPayload(miniAppUrl) {
+export function buildMenuButtonPayload(miniAppUrl, versionTag = '') {
+  const versionedUrl = appendVersionParam(miniAppUrl, versionTag);
   return {
     menu_button: {
       type: 'web_app',
       text: 'Заказать шаурму',
-      web_app: { url: miniAppUrl },
+      web_app: { url: versionedUrl },
     },
   };
 }

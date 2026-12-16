@@ -298,4 +298,68 @@ describe('REST API permissions, guest isolation, kitchen, inventory, and admin e
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('disables caching for HTML and /api/version while caching hashed /assets/* long-term', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-static-'));
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(path.join(distDir, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>ok</body></html>', 'utf8');
+    fs.writeFileSync(
+      path.join(distDir, 'version.json'),
+      JSON.stringify({ version: 'v.1.0.1799999', buildTimestamp: '1799999' }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(distDir, 'assets', 'index.deadbeef.js'), 'console.log(1);', 'utf8');
+
+    const config = {
+      port: 0,
+      databaseUrl: `file:${path.join(dir, 'static.db')}`,
+      sessionSecret: 'test-session-secret',
+      adminPasscode: 'pass-123',
+      adminIds: parseAdminIds(''),
+      telegramBotToken: '',
+      maxBotToken: '',
+      maxApiBase: 'https://platform-api.max.ru',
+      miniAppUrl: 'http://127.0.0.1/',
+      publicUrl: '',
+      botWebhookSecret: 'hook-secret',
+      botMode: 'none',
+      shop: { openHour: 10, closeHour: 21, cutoffMinutes: 20, timezone: 'Asia/Novokuznetsk' },
+    };
+
+    const server = http.createServer();
+    const runtime = await createServerApp({
+      server,
+      config,
+      serveStatic: true,
+      frontendDistDir: distDir,
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const rootRes = await fetch(`${baseUrl}/`);
+      assert.equal(rootRes.status, 200);
+      assert.match(rootRes.headers.get('cache-control') || '', /no-store/);
+      assert.match(rootRes.headers.get('cache-control') || '', /no-cache/);
+      assert.equal(rootRes.headers.get('pragma'), 'no-cache');
+      assert.equal(rootRes.headers.get('expires'), '0');
+      assert.equal(rootRes.headers.get('etag'), null);
+
+      const verRes = await fetch(`${baseUrl}/api/version`);
+      assert.equal(verRes.status, 200);
+      assert.match(verRes.headers.get('cache-control') || '', /no-store/);
+      const verJson = await verRes.json();
+      assert.equal(verJson.version, 'v.1.0.1799999');
+      assert.equal(verJson.buildTimestamp, '1799999');
+
+      const assetRes = await fetch(`${baseUrl}/assets/index.deadbeef.js`);
+      assert.equal(assetRes.status, 200);
+      assert.equal(assetRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    } finally {
+      await runtime.close();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

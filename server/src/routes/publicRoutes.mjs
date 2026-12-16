@@ -11,11 +11,23 @@ function timingSafeTextEqual(a, b) {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
-export function createPublicRoutes({ db, config, orderService, nowFn = () => new Date() }) {
+export function createPublicRoutes({ db, config, orderService, versionResolver = null, nowFn = () => new Date() }) {
   const router = Router();
+  const fallbackTs = String(config?.buildTimestamp || Date.now());
 
   router.get('/health', (_req, res) => {
     res.json({ ok: true, dialect: db.dialect, now: nowFn().toISOString() });
+  });
+
+  router.get('/version', async (_req, res) => {
+    const info = versionResolver
+      ? await versionResolver.getActiveVersionInfo()
+      : { version: `v.1.0.${fallbackTs}`, buildTimestamp: fallbackTs };
+    res.json({
+      version: info.version,
+      buildTimestamp: info.buildTimestamp,
+      serverTime: nowFn().toISOString(),
+    });
   });
 
   router.get('/bootstrap', async (req, res) => {

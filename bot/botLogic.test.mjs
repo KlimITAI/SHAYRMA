@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  appendVersionParam,
   buildCommandsPayload,
   buildMenuButtonPayload,
   buildWelcomePayload,
@@ -28,5 +29,12 @@ describe('botLogic', () => {
     const payload = buildCommandsPayload();
     assert.equal(payload.commands.length, 1);
     assert.equal(payload.commands[0].command, 'start');
+  });
+
+  it('appends or updates ?v= cache-buster without clobbering ?api=', () => {
+    const versioned = appendVersionParam('https://klimitai.github.io/SHAYRMA/?api=https://t.loca.lt', '1797435000');
+    assert.equal(versioned, 'https://klimitai.github.io/SHAYRMA/?api=https%3A%2F%2Ft.loca.lt&v=1797435000');
+    const welcome = buildWelcomePayload(99, 'https://klimitai.github.io/SHAYRMA/?v=1', '2');
+    assert.equal(welcome.reply_markup.inline_keyboard[0][0].web_app.url, 'https://klimitai.github.io/SHAYRMA/?v=2');
   });
 });

@@ -9,7 +9,19 @@ function timingSafeSecretEqual(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-export function createBotUpdateHandler({ db, config, orderService, fetchFn = globalThis.fetch }) {
+export function createBotUpdateHandler({
+  db,
+  config,
+  orderService,
+  versionResolver = null,
+  fetchFn = globalThis.fetch,
+}) {
+  const fallbackVersionTag = String(config?.buildTimestamp || Date.now());
+  async function getCurrentVersionTag() {
+    if (!versionResolver) return fallbackVersionTag;
+    const info = await versionResolver.getActiveVersionInfo().catch(() => null);
+    return info?.buildTimestamp || fallbackVersionTag;
+  }
   async function sendTelegram(method, body) {
     if (!config.telegramBotToken) return;
     try {
@@ -85,10 +97,11 @@ export function createBotUpdateHandler({ db, config, orderService, fetchFn = glo
             username: update.message.from.username || '',
           });
         }
-        await sendTelegram('sendMessage', buildWelcomePayload(update.message.chat.id, config.miniAppUrl));
+        const versionTag = await getCurrentVersionTag();
+        await sendTelegram('sendMessage', buildWelcomePayload(update.message.chat.id, config.miniAppUrl, versionTag));
         await sendTelegram('setChatMenuButton', {
           chat_id: update.message.chat.id,
-          ...buildMenuButtonPayload(config.miniAppUrl),
+          ...buildMenuButtonPayload(config.miniAppUrl, versionTag),
         });
       }
     },
@@ -115,7 +128,12 @@ export function createBotUpdateHandler({ db, config, orderService, fetchFn = glo
       const query = target.userId
         ? `user_id=${encodeURIComponent(String(target.userId))}`
         : `chat_id=${encodeURIComponent(String(target.chatId))}`;
-      await sendMax('POST', `/messages?${query}`, buildMaxWelcomePayload(appTarget || config.maxBotUsername || config.miniAppUrl));
+      const versionTag = await getCurrentVersionTag();
+      await sendMax(
+        'POST',
+        `/messages?${query}`,
+        buildMaxWelcomePayload(appTarget || config.maxBotUsername || config.miniAppUrl, versionTag),
+      );
     },
   };
 }

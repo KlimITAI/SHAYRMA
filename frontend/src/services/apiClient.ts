@@ -103,6 +103,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
 
     try {
       const res = await fetch(`${base}${path}`, {
+        cache: 'no-store',
         ...options,
         signal: options.signal || controller.signal,
         headers: {
@@ -147,7 +148,16 @@ export interface BootstrapResponse {
   me: AuthUser | null;
 }
 
+export interface VersionResponse {
+  version: string;
+  buildTimestamp: string;
+  serverTime: string;
+}
+
 export const apiClient = {
+  getAppVersion: () =>
+    apiRequest<VersionResponse>(`/api/version?_=${Date.now()}`, {}, 4500),
+
   bootstrap: () => apiRequest<BootstrapResponse>('/api/bootstrap', {}, 7000),
 
   authenticatePlatform: async (payload: PlatformAuthPayload) => {

@@ -1,9 +1,10 @@
-import { MENU_CTA_LABEL, WELCOME_TEXT } from './botLogic.mjs';
+import { MENU_CTA_LABEL, WELCOME_TEXT, appendVersionParam } from './botLogic.mjs';
 
 /**
  * Builds the MAX Bot API message payload with an inline `open_app` Mini App button.
  */
-export function buildMaxWelcomePayload(appTarget) {
+export function buildMaxWelcomePayload(appTarget, versionTag = '') {
+  const target = appendVersionParam(appTarget, versionTag);
   return {
     text: WELCOME_TEXT,
     attachments: [
@@ -15,7 +16,7 @@ export function buildMaxWelcomePayload(appTarget) {
               {
                 type: 'open_app',
                 text: MENU_CTA_LABEL,
-                web_app: appTarget,
+                web_app: target,
               },
             ],
           ],

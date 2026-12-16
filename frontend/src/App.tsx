@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Lock } from 'lucide-react';
+import { AlertTriangle, Loader2, Lock } from 'lucide-react';
 import { AddConfirmDialog, type PendingCartAddition } from './components/AddConfirmDialog';
 import { Header, type ActiveAppView } from './components/Header';
 import { HeroSection } from './components/HeroSection';
@@ -30,7 +30,7 @@ const StaffLoginModal = lazy(() =>
   import('./components/StaffLoginModal').then((m) => ({ default: m.StaffLoginModal })),
 );
 import { ADDON_ITEMS, DRINK_ITEMS, SHAWARMA_ITEMS, SPOT_ADDRESS } from './data/menu';
-import { apiClient, getStoredSessionToken } from './services/apiClient';
+import { apiClient, getStoredSessionToken, resolveApiBaseUrl } from './services/apiClient';
 import { connectRealtimeWs } from './services/wsClient';
 import { CartProvider, useCart } from './state/CartContext';
 import type {
@@ -45,6 +45,7 @@ import type {
   ShopSchedule,
   ShopSettings,
 } from './types/menu';
+import { APP_VERSION, checkAndReloadIfStale } from './utils/appVersion';
 import { playKitchenOrderChime } from './utils/kitchenAudio';
 import { getPlatformAuthPayload, initMiniAppEnvironment } from './utils/platformBridge';
 
@@ -58,6 +59,8 @@ function AppShell({
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [sessionToken, setSessionToken] = useState<string>(() => getStoredSessionToken());
   const [backendOnline, setBackendOnline] = useState(false);
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [isUpdatingVersion, setIsUpdatingVersion] = useState(false);
 
   const [menuItems, setMenuItems] = useState<readonly ShawarmaItem[]>(SHAWARMA_ITEMS);
   const [addons, setAddons] = useState<readonly AddonItem[]>(ADDON_ITEMS);
@@ -115,17 +118,39 @@ function AppShell({
     }
   }, []);
 
+  const runVersionCheck = useCallback(async () => {
+    const apiBase = resolveApiBaseUrl();
+    const isCrossOriginApi =
+      Boolean(apiBase) &&
+      typeof window !== 'undefined' &&
+      !apiBase.startsWith(window.location.origin);
+
+    const reloading = await checkAndReloadIfStale(
+      () => apiClient.getAppVersion().catch(() => null),
+      { isCrossOriginApi },
+    );
+    if (reloading) {
+      setIsUpdatingVersion(true);
+    }
+    return reloading;
+  }, []);
+
   useEffect(() => {
+    let active = true;
     const detected = initMiniAppEnvironment();
     setPlatform(detected);
 
     void (async () => {
       try {
+        const reloading = await runVersionCheck();
+        if (!active || reloading) return;
+
         const needsSession = !getStoredSessionToken() || detected !== 'web';
         const [boot, authRes] = await Promise.all([
           refreshBootstrap(),
           needsSession ? apiClient.authenticatePlatform(getPlatformAuthPayload()) : Promise.resolve(null),
         ]);
+        if (!active) return;
 
         const activeUser = authRes?.user || boot.me;
         if (authRes?.token) {
@@ -142,10 +167,38 @@ function AppShell({
           ]);
         }
       } catch {
-        setBackendOnline(false);
+        if (active) {
+          setBackendOnline(false);
+        }
+      } finally {
+        if (active) {
+          setIsInitializing(false);
+        }
       }
     })();
-  }, [refreshBootstrap, refreshKitchenOrders, refreshMyOrders]);
+
+    return () => {
+      active = false;
+    };
+  }, [refreshBootstrap, refreshKitchenOrders, refreshMyOrders, runVersionCheck]);
+
+  useEffect(() => {
+    let lastCheckedAt = Date.now();
+    const handleResumeCheck = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastCheckedAt < 3000) return;
+      lastCheckedAt = now;
+      void runVersionCheck();
+    };
+
+    document.addEventListener('visibilitychange', handleResumeCheck);
+    window.addEventListener('focus', handleResumeCheck);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+      window.removeEventListener('focus', handleResumeCheck);
+    };
+  }, [runVersionCheck]);
 
   useEffect(() => {
     if (!backendOnline || !sessionToken) return;
@@ -313,6 +366,20 @@ function AppShell({
       ? 'relative mx-auto flex min-h-dvh w-full max-w-[440px] flex-col overflow-x-clip bg-[#121110]'
       : 'relative flex min-h-dvh w-full flex-col overflow-x-clip bg-[#121110] sm:min-h-[calc(100dvh-2rem)] sm:max-w-[420px] sm:rounded-[32px] sm:border sm:border-white/[0.06] sm:shadow-[0_24px_80px_rgba(0,0,0,0.75)]';
 
+  if (isInitializing || isUpdatingVersion) {
+    return (
+      <div className={outerShellClass}>
+        <div className={`${frameClass} items-center justify-center px-6 py-16 text-center`}>
+          <Loader2 className="h-8 w-8 animate-spin text-[#E5A93C]" aria-hidden="true" />
+          <p className="mt-4 text-[14px] font-semibold text-[#F7F2EA]">
+            {isUpdatingVersion ? 'Обновляем приложение…' : 'Загружаем актуальное меню…'}
+          </p>
+          <p className="mt-1.5 text-[11px] text-[#70675D] tabular-nums">{APP_VERSION}</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={outerShellClass}>
       <div className={frameClass}>
@@ -363,6 +430,7 @@ function AppShell({
                   <span>Вход для владельца</span>
                 </button>
               ) : null}
+              <div className="mt-2 text-[10px] text-[#70675D]/65 tabular-nums">{APP_VERSION}</div>
             </footer>
 
             <StickyCartBar
@@ -448,6 +516,12 @@ function AppShell({
               />
             </Suspense>
           </main>
+        ) : null}
+
+        {isStaffWorkspace ? (
+          <footer className="px-4 py-3 text-center text-[10px] text-[#70675D]/65 tabular-nums">
+            {APP_VERSION}
+          </footer>
         ) : null}
 
         <Suspense fallback={null}>
