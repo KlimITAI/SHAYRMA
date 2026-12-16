@@ -1,19 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Lock } from 'lucide-react';
-import { AboutSpotModal } from './components/AboutSpotModal';
 import { AddConfirmDialog, type PendingCartAddition } from './components/AddConfirmDialog';
-import { AdminView } from './components/AdminView';
-import { CartSheet } from './components/CartSheet';
-import { CustomizeSheet } from './components/CustomizeSheet';
 import { Header, type ActiveAppView } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { InfoStrip } from './components/InfoStrip';
-import { KitchenView } from './components/KitchenView';
 import { MenuSection } from './components/MenuSection';
-import { MyOrdersModal } from './components/MyOrdersModal';
 import { OrderSuccessView } from './components/OrderSuccessView';
-import { StaffLoginModal } from './components/StaffLoginModal';
 import { StickyCartBar } from './components/StickyCartBar';
+
+const AboutSpotModal = lazy(() =>
+  import('./components/AboutSpotModal').then((m) => ({ default: m.AboutSpotModal })),
+);
+const AdminView = lazy(() =>
+  import('./components/AdminView').then((m) => ({ default: m.AdminView })),
+);
+const CartSheet = lazy(() =>
+  import('./components/CartSheet').then((m) => ({ default: m.CartSheet })),
+);
+const CustomizeSheet = lazy(() =>
+  import('./components/CustomizeSheet').then((m) => ({ default: m.CustomizeSheet })),
+);
+const KitchenView = lazy(() =>
+  import('./components/KitchenView').then((m) => ({ default: m.KitchenView })),
+);
+const MyOrdersModal = lazy(() =>
+  import('./components/MyOrdersModal').then((m) => ({ default: m.MyOrdersModal })),
+);
+const StaffLoginModal = lazy(() =>
+  import('./components/StaffLoginModal').then((m) => ({ default: m.StaffLoginModal })),
+);
 import { ADDON_ITEMS, DRINK_ITEMS, SHAWARMA_ITEMS, SPOT_ADDRESS } from './data/menu';
 import { apiClient, getStoredSessionToken } from './services/apiClient';
 import { connectRealtimeWs } from './services/wsClient';
@@ -106,18 +121,25 @@ function AppShell({
 
     void (async () => {
       try {
-        const boot = await refreshBootstrap();
-        let activeUser = boot.me;
-        // Re-authenticate when opened inside Telegram/MAX or when no session token exists yet
-        if (!activeUser || (detected !== 'web' && activeUser.platform !== detected)) {
-          const authRes = await apiClient.authenticatePlatform(getPlatformAuthPayload());
-          activeUser = authRes.user;
+        const needsSession = !getStoredSessionToken() || detected !== 'web';
+        const [boot, authRes] = await Promise.all([
+          refreshBootstrap(),
+          needsSession ? apiClient.authenticatePlatform(getPlatformAuthPayload()) : Promise.resolve(null),
+        ]);
+
+        const activeUser = authRes?.user || boot.me;
+        if (authRes?.token) {
           setSessionToken(authRes.token);
         }
         setAuthUser(activeUser);
-        await refreshMyOrders();
-        if (activeUser.role === 'cook' || activeUser.role === 'admin') {
-          await refreshKitchenOrders();
+
+        if (activeUser) {
+          await Promise.all([
+            refreshMyOrders(),
+            activeUser.role === 'cook' || activeUser.role === 'admin'
+              ? refreshKitchenOrders()
+              : Promise.resolve(),
+          ]);
         }
       } catch {
         setBackendOnline(false);
@@ -196,6 +218,15 @@ function AppShell({
   const closeCart = useCallback(() => setIsCartOpen(false), []);
   const closeMyOrders = useCallback(() => setIsMyOrdersOpen(false), []);
   const closeStaffLogin = useCallback(() => setIsStaffLoginOpen(false), []);
+
+  const handleRequestQuickAdd = useCallback((item: ShawarmaItem) => {
+    setPendingAddition({
+      item,
+      quantity: 1,
+      addons: [],
+      removedIngredients: [],
+    });
+  }, []);
 
   const handleConfirmAddition = (pending: PendingCartAddition) => {
     actions.addShawarma(
@@ -315,14 +346,7 @@ function AppShell({
                 selectedCategory={selectedCategory}
                 onSelectCategory={setSelectedCategory}
                 onCustomizeItem={setCustomizingItem}
-                onRequestQuickAdd={(item) =>
-                  setPendingAddition({
-                    item,
-                    quantity: 1,
-                    addons: [],
-                    removedIngredients: [],
-                  })
-                }
+                onRequestQuickAdd={handleRequestQuickAdd}
               />
             </main>
 
@@ -349,87 +373,127 @@ function AppShell({
           </>
         ) : activeView === 'kitchen' && (role === 'cook' || role === 'admin') ? (
           <main className="flex-1 pb-10">
-            <KitchenView
-              role={role}
-              orders={kitchenOrders}
-              waitMinutes={waitMinutes}
-              menuItems={menuItems}
-              addons={addons}
-              drinks={drinks}
-              audioEnabled={audioEnabled}
-              flashBannerText={flashBannerText}
-              onEnableAudio={setAudioEnabled}
-              onChangeWaitTime={async (minutes) => {
-                const res = await apiClient.setWaitTime(minutes);
-                setSettings((prev) => (prev ? { ...prev, waitMinutes: res.waitMinutes } : prev));
-                onDefaultWaitChanged(res.waitMinutes);
-              }}
-              onToggleStopList={async (kind, id, inStopList) => {
-                await apiClient.toggleStopList(kind, id, inStopList);
-                await refreshBootstrap();
-              }}
-              onCreateWindowOrder={async (payload) => {
-                const res = await apiClient.createWindowOrder(payload);
-                setKitchenOrders((prev) =>
-                  prev.some((o) => o.id === res.order.id) ? prev : [res.order, ...prev],
-                );
-                setAdminRefreshKey((k) => k + 1);
-              }}
-              onCreateFakeTestOrder={handleFakeTestOrder}
-              onAcceptOrder={async (id) => {
-                const res = await apiClient.acceptOrder(id);
-                setKitchenOrders((prev) => prev.map((o) => (o.id === id ? res.order : o)));
-                setAdminRefreshKey((k) => k + 1);
-              }}
-              onDelayOrder={async (id) => {
-                const res = await apiClient.delayOrder(id, 15);
-                setKitchenOrders((prev) => prev.map((o) => (o.id === id ? res.order : o)));
-                setAdminRefreshKey((k) => k + 1);
-              }}
-              onReadyOrder={async (id) => {
-                await apiClient.readyOrder(id);
-                setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
-                setAdminRefreshKey((k) => k + 1);
-              }}
-              onCancelOrder={async (id) => {
-                await apiClient.cancelOrder(id);
-                setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
-                setAdminRefreshKey((k) => k + 1);
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="p-8 text-center text-[13px] text-[#9B9184]">
+                  Загружаем экран кухни...
+                </div>
+              }
+            >
+              <KitchenView
+                role={role}
+                orders={kitchenOrders}
+                waitMinutes={waitMinutes}
+                menuItems={menuItems}
+                addons={addons}
+                drinks={drinks}
+                audioEnabled={audioEnabled}
+                flashBannerText={flashBannerText}
+                onEnableAudio={setAudioEnabled}
+                onChangeWaitTime={async (minutes) => {
+                  const res = await apiClient.setWaitTime(minutes);
+                  setSettings((prev) => (prev ? { ...prev, waitMinutes: res.waitMinutes } : prev));
+                  onDefaultWaitChanged(res.waitMinutes);
+                }}
+                onToggleStopList={async (kind, id, inStopList) => {
+                  await apiClient.toggleStopList(kind, id, inStopList);
+                  await refreshBootstrap();
+                }}
+                onCreateWindowOrder={async (payload) => {
+                  const res = await apiClient.createWindowOrder(payload);
+                  setKitchenOrders((prev) =>
+                    prev.some((o) => o.id === res.order.id) ? prev : [res.order, ...prev],
+                  );
+                  setAdminRefreshKey((k) => k + 1);
+                }}
+                onCreateFakeTestOrder={handleFakeTestOrder}
+                onAcceptOrder={async (id) => {
+                  const res = await apiClient.acceptOrder(id);
+                  setKitchenOrders((prev) => prev.map((o) => (o.id === id ? res.order : o)));
+                  setAdminRefreshKey((k) => k + 1);
+                }}
+                onDelayOrder={async (id) => {
+                  const res = await apiClient.delayOrder(id, 15);
+                  setKitchenOrders((prev) => prev.map((o) => (o.id === id ? res.order : o)));
+                  setAdminRefreshKey((k) => k + 1);
+                }}
+                onReadyOrder={async (id) => {
+                  await apiClient.readyOrder(id);
+                  setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
+                  setAdminRefreshKey((k) => k + 1);
+                }}
+                onCancelOrder={async (id) => {
+                  await apiClient.cancelOrder(id);
+                  setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
+                  setAdminRefreshKey((k) => k + 1);
+                }}
+              />
+            </Suspense>
           </main>
         ) : activeView === 'admin' && role === 'admin' ? (
           <main className="flex-1 pb-10">
-            <AdminView
-              refreshKey={adminRefreshKey}
-              onCreateFakeTestOrder={handleFakeTestOrder}
-              onCatalogChanged={async () => {
-                await refreshBootstrap();
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="p-8 text-center text-[13px] text-[#9B9184]">
+                  Загружаем админ-панель...
+                </div>
+              }
+            >
+              <AdminView
+                refreshKey={adminRefreshKey}
+                onCreateFakeTestOrder={handleFakeTestOrder}
+                onCatalogChanged={async () => {
+                  await refreshBootstrap();
+                }}
+              />
+            </Suspense>
           </main>
         ) : null}
 
-        <AboutSpotModal
-          isOpen={isAboutOpen}
-          onClose={closeAbout}
-          onGoToMenu={scrollToMenu}
-        />
+        <Suspense fallback={null}>
+          <AboutSpotModal
+            isOpen={isAboutOpen}
+            onClose={closeAbout}
+            onGoToMenu={scrollToMenu}
+          />
 
-        <CustomizeSheet
-          item={customizingItem}
-          addonsCatalog={addons}
-          disableEscape={pendingAddition !== null}
-          onClose={closeCustomize}
-          onAdd={(item, quantity, pickedAddons, removedIngredients) =>
-            setPendingAddition({
-              item,
-              quantity,
-              addons: pickedAddons,
-              removedIngredients,
-            })
-          }
-        />
+          <CustomizeSheet
+            item={customizingItem}
+            addonsCatalog={addons}
+            disableEscape={pendingAddition !== null}
+            onClose={closeCustomize}
+            onAdd={(item, quantity, pickedAddons, removedIngredients) =>
+              setPendingAddition({
+                item,
+                quantity,
+                addons: pickedAddons,
+                removedIngredients,
+              })
+            }
+          />
+
+          <CartSheet
+            isOpen={isCartOpen}
+            drinksCatalog={drinks}
+            platform={platform}
+            schedule={schedule}
+            onSubmitOrder={handleSubmitCustomerOrder}
+            onClose={closeCart}
+            onBrowseMenu={scrollToMenu}
+          />
+
+          <MyOrdersModal
+            isOpen={isMyOrdersOpen}
+            orders={myOrders}
+            onClose={closeMyOrders}
+          />
+
+          <StaffLoginModal
+            isOpen={isStaffLoginOpen}
+            onLogin={handleAdminPasscodeLogin}
+            onClose={closeStaffLogin}
+          />
+        </Suspense>
 
         <AddConfirmDialog
           pending={pendingAddition}
@@ -437,31 +501,9 @@ function AppShell({
           onConfirm={handleConfirmAddition}
         />
 
-        <CartSheet
-          isOpen={isCartOpen}
-          drinksCatalog={drinks}
-          platform={platform}
-          schedule={schedule}
-          onSubmitOrder={handleSubmitCustomerOrder}
-          onClose={closeCart}
-          onBrowseMenu={scrollToMenu}
-        />
-
         <OrderSuccessView
           order={state.submittedOrder}
           onReset={actions.resetSubmittedOrder}
-        />
-
-        <MyOrdersModal
-          isOpen={isMyOrdersOpen}
-          orders={myOrders}
-          onClose={closeMyOrders}
-        />
-
-        <StaffLoginModal
-          isOpen={isStaffLoginOpen}
-          onLogin={handleAdminPasscodeLogin}
-          onClose={closeStaffLogin}
         />
       </div>
     </div>

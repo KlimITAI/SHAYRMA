@@ -3,13 +3,17 @@ services:
     name: lyubo-shaurma
     runtime: node
     plan: free
-    buildCommand: npm install --prefix frontend && npm run build --prefix frontend && npm install --prefix server
+    buildCommand: npm install --include=dev --prefix frontend && npm run build --prefix frontend && npm install --omit=dev --prefix server
     startCommand: npm start --prefix server
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22.14.0"
       - key: BOT_MODE
-        value: webhook
+        value: polling
+      - key: ADMIN_PASSCODE
+        value: "228336"
       - key: SHOP_OPEN_HOUR
         value: "10"
       - key: SHOP_CLOSE_HOUR

@@ -333,11 +333,15 @@ export function AdminMenuRecipesTab({
                 type="number"
                 defaultValue={addon.priceRub}
                 onBlur={async (e) => {
-                  const nextPrice = Number(e.target.value);
+                  const nextPrice = Math.max(0, Math.round(Number(e.target.value)));
                   if (Number.isFinite(nextPrice) && nextPrice !== addon.priceRub) {
-                    await apiClient.saveAddon({ ...addon, priceRub: nextPrice });
-                    await loadAll();
-                    await onCatalogChanged();
+                    try {
+                      await apiClient.saveAddon({ ...addon, priceRub: nextPrice });
+                      await loadAll();
+                      await onCatalogChanged();
+                    } catch (err) {
+                      setStatusMsg(err instanceof Error ? err.message : 'Ошибка обновления цены');
+                    }
                   }
                 }}
                 aria-label={`Цена ${addon.name}`}
@@ -352,11 +356,15 @@ export function AdminMenuRecipesTab({
                 type="number"
                 defaultValue={drink.priceRub}
                 onBlur={async (e) => {
-                  const nextPrice = Number(e.target.value);
+                  const nextPrice = Math.max(0, Math.round(Number(e.target.value)));
                   if (Number.isFinite(nextPrice) && nextPrice !== drink.priceRub) {
-                    await apiClient.saveDrink({ ...drink, priceRub: nextPrice });
-                    await loadAll();
-                    await onCatalogChanged();
+                    try {
+                      await apiClient.saveDrink({ ...drink, priceRub: nextPrice });
+                      await loadAll();
+                      await onCatalogChanged();
+                    } catch (err) {
+                      setStatusMsg(err instanceof Error ? err.message : 'Ошибка обновления цены');
+                    }
                   }
                 }}
                 aria-label={`Цена ${drink.name}`}

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Crown, Flame, Plus, SlidersHorizontal } from 'lucide-react';
 import { HERO_IMAGE, SHAWARMA_IMAGES } from '../data/menu';
 import type { ShawarmaItem } from '../types/menu';
@@ -11,7 +12,7 @@ interface MenuCardProps {
   onQuickAdd: (item: ShawarmaItem) => void;
 }
 
-export function MenuCard({
+export const MenuCard = memo(function MenuCard({
   item,
   cartCount,
   priorityImage = false,
@@ -24,8 +25,8 @@ export function MenuCard({
     <article
       className={
         item.isHit
-          ? 'overflow-hidden rounded-2xl border border-[#E5A93C]/45 bg-[#1C1A18] transition-colors duration-150 hover:bg-[#211E1C]'
-          : 'overflow-hidden rounded-2xl bg-[#1C1A18] transition-colors duration-150 hover:bg-[#211E1C]'
+          ? 'card-auto-visibility overflow-hidden rounded-2xl border border-[#E5A93C]/45 bg-[#1C1A18] transition-colors duration-150 hover:bg-[#211E1C]'
+          : 'card-auto-visibility overflow-hidden rounded-2xl bg-[#1C1A18] transition-colors duration-150 hover:bg-[#211E1C]'
       }
     >
       <button
@@ -112,4 +113,4 @@ export function MenuCard({
       </div>
     </article>
   );
-}
+});

@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 
 function toPgPlaceholders(sql) {
   let index = 0;
@@ -88,6 +87,7 @@ export async function openSqlAdapter(databaseUrl) {
     };
   }
 
+  const { DatabaseSync } = await import('node:sqlite');
   const filePath = databaseUrl.replace(/^file:/i, '');
   if (filePath !== ':memory:') {
     fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });

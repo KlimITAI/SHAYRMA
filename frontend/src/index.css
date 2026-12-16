@@ -77,6 +77,11 @@ label {
   display: none;
 }
 
+.card-auto-visibility {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 185px;
+}
+
 /* Subtle animations */
 @keyframes sheet-up {
   from {

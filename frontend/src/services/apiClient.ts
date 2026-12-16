@@ -16,12 +16,32 @@ import type {
 import type { PlatformAuthPayload } from '../utils/platformBridge';
 
 const TOKEN_STORAGE_KEY = 'lyubo_session_token';
+const API_OVERRIDE_KEY = 'lyubo_api_override';
 
 export function resolveApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const queryApi = new URLSearchParams(window.location.search).get('api');
-    if (queryApi) {
-      return queryApi.replace(/\/+$/, '');
+    if (queryApi === 'reset' || queryApi === 'none') {
+      try {
+        window.sessionStorage.removeItem(API_OVERRIDE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    } else if (queryApi && /^https?:\/\//i.test(queryApi)) {
+      const normalized = queryApi.replace(/\/+$/, '');
+      try {
+        window.sessionStorage.setItem(API_OVERRIDE_KEY, normalized);
+      } catch {
+        // Ignore storage errors
+      }
+      return normalized;
+    }
+
+    try {
+      const saved = window.sessionStorage.getItem(API_OVERRIDE_KEY);
+      if (saved) return saved.replace(/\/+$/, '');
+    } catch {
+      // Ignore storage errors
     }
   }
   const envUrl = import.meta.env.VITE_API_URL as string | undefined;
@@ -50,24 +70,31 @@ export function setStoredSessionToken(token: string): void {
   }
 }
 
-async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs = 10000): Promise<T> {
   const base = resolveApiBaseUrl();
   const token = getStoredSessionToken();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
-  const res = await fetch(`${base}${path}`, {
-    ...options,
-    headers: {
-      ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers || {}),
-    },
-  });
+  try {
+    const res = await fetch(`${base}${path}`, {
+      ...options,
+      signal: options.signal || controller.signal,
+      headers: {
+        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      },
+    });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `Ошибка запроса (${res.status})`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Ошибка запроса (${res.status})`);
+    }
+    return data as T;
+  } finally {
+    window.clearTimeout(timer);
   }
-  return data as T;
 }
 
 export interface BootstrapResponse {
@@ -80,7 +107,7 @@ export interface BootstrapResponse {
 }
 
 export const apiClient = {
-  bootstrap: () => apiRequest<BootstrapResponse>('/api/bootstrap'),
+  bootstrap: () => apiRequest<BootstrapResponse>('/api/bootstrap', {}, 7000),
 
   authenticatePlatform: async (payload: PlatformAuthPayload) => {
     const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/session', {
