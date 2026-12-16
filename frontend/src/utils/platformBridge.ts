@@ -12,8 +12,10 @@ export interface TelegramWebAppApi {
 
 export interface MaxWebAppApi {
   initData?: string;
+  platform?: string | null;
   ready?: () => void;
   expand?: () => void;
+  disableVerticalSwipes?: () => Promise<unknown> | void;
 }
 
 declare global {
@@ -25,10 +27,20 @@ declare global {
   }
 }
 
+const MAX_SDK_URL = 'https://st.max.ru/js/max-web-app.js';
+
+function hasMaxHashParams(hash: string): boolean {
+  const cleaned = hash.replace(/^#/, '');
+  if (!cleaned) return false;
+  const params = new URLSearchParams(cleaned);
+  return Boolean(params.get('WebAppData') || params.get('WebAppPlatform'));
+}
+
 export function detectMiniAppPlatform(
   search: string,
   tgWebApp?: TelegramWebAppApi,
   maxWebApp?: MaxWebAppApi,
+  hash = '',
 ): MiniAppPlatform {
   const params = new URLSearchParams(search);
   const queryPlatform = params.get('platform');
@@ -39,34 +51,53 @@ export function detectMiniAppPlatform(
     return 'telegram';
   }
 
-  if (tgWebApp && ((tgWebApp.initData && tgWebApp.initData.length > 0) || (tgWebApp.platform && tgWebApp.platform !== 'unknown'))) {
+  if (
+    tgWebApp &&
+    ((tgWebApp.initData && tgWebApp.initData.length > 0) ||
+      (tgWebApp.platform && tgWebApp.platform !== 'unknown'))
+  ) {
     return 'telegram';
   }
 
-  if (maxWebApp && maxWebApp.initData && maxWebApp.initData.length > 0) {
+  if (
+    (maxWebApp && ((maxWebApp.initData && maxWebApp.initData.length > 0) || Boolean(maxWebApp.platform))) ||
+    hasMaxHashParams(hash)
+  ) {
     return 'max';
   }
 
   return 'web';
 }
 
-function loadExternalScriptOnce(src: string): Promise<void> {
+function loadMaxSdkOnce(): Promise<void> {
   return new Promise((resolve) => {
-    if (typeof document === 'undefined') {
+    if (typeof document === 'undefined' || window.WebApp) {
       resolve();
       return;
     }
-    if (document.querySelector(`script[src="${src}"]`)) {
-      resolve();
+
+    const existing = document.querySelector<HTMLScriptElement>(`script[src="${MAX_SDK_URL}"]`);
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => resolve(), { once: true });
+      // Safety timeout in case the static script already finished or errored before listener attach
+      window.setTimeout(resolve, 1500);
       return;
     }
+
     const script = document.createElement('script');
-    script.src = src;
+    script.src = MAX_SDK_URL;
     script.async = true;
     script.onload = () => resolve();
     script.onerror = () => resolve();
     document.head.appendChild(script);
   });
+}
+
+function activateMaxWebApp(): void {
+  window.WebApp?.ready?.();
+  window.WebApp?.expand?.();
+  window.WebApp?.disableVerticalSwipes?.();
 }
 
 export function initMiniAppEnvironment(): MiniAppPlatform {
@@ -78,6 +109,7 @@ export function initMiniAppEnvironment(): MiniAppPlatform {
     window.location.search,
     window.Telegram?.WebApp,
     window.WebApp,
+    window.location.hash,
   );
 
   if (platform === 'telegram') {
@@ -88,10 +120,11 @@ export function initMiniAppEnvironment(): MiniAppPlatform {
     tg?.setHeaderColor?.('#121110');
     tg?.setBackgroundColor?.('#121110');
   } else if (platform === 'max') {
-    void loadExternalScriptOnce('https://st.max.ru/js/max-web-app.js').then(() => {
-      window.WebApp?.ready?.();
-      window.WebApp?.expand?.();
-    });
+    if (window.WebApp) {
+      activateMaxWebApp();
+    } else {
+      void loadMaxSdkOnce().then(activateMaxWebApp);
+    }
   }
 
   return platform;

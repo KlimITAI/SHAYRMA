@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node index.mjs",
-    "test": "node --test botLogic.test.mjs"
+    "start:max": "node max.mjs",
+    "test": "node --test botLogic.test.mjs maxLogic.test.mjs"
   }
 }

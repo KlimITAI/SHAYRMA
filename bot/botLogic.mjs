@@ -1,17 +1,21 @@
+export const WELCOME_TEXT = [
+  'Любо-Шаурма — фирменная шаурма с гриля.',
+  '',
+  '7 авторских вкусов, добавки на выбор и быстрый заказ без очереди.',
+  'Ежедневно 10:00 – 21:00 · г. Осинники, ул. Ленина, 106/2',
+].join('\n');
+
+export const MENU_CTA_LABEL = 'Открыть меню и заказать';
+
 export function buildWelcomePayload(chatId, miniAppUrl) {
   return {
     chat_id: chatId,
-    text: [
-      'Любо-Шаурма — фирменная шаурма с гриля.',
-      '',
-      '7 авторских вкусов, добавки на выбор и быстрый заказ без очереди.',
-      'Ежедневно 10:00 – 21:00 · г. Осинники, ул. Ленина, 106/2',
-    ].join('\n'),
+    text: WELCOME_TEXT,
     reply_markup: {
       inline_keyboard: [
         [
           {
-            text: 'Открыть меню и заказать',
+            text: MENU_CTA_LABEL,
             web_app: { url: miniAppUrl },
           },
         ],
