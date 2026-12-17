@@ -56,7 +56,7 @@ export async function createServerApp({
 
   app.use('/api', createPublicRoutes({ db, config, orderService, versionResolver, nowFn }));
   app.use('/api/kitchen', createKitchenRoutes({ db, hub, orderService }));
-  app.use('/api/admin', createAdminRoutes({ db, hub, orderService }));
+  app.use('/api/admin', createAdminRoutes({ db, hub, orderService, notifications }));
   app.use('/api/webhooks', createWebhookRoutes({ config, botHandler }));
 
   if (serveStatic && fs.existsSync(frontendDistDir)) {

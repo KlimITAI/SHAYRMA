@@ -114,13 +114,18 @@ export function AdminMenuRecipesTab({
   const handleSaveRecipe = async () => {
     const [kind, id] = recipeTarget.split(':');
     if (kind === 'menu') {
-      await apiClient.saveMenuRecipe(
+      const res = await apiClient.saveMenuRecipe(
         id,
         recipeDraft.map((r) => ({
           ingredientId: r.ingredientId,
           grams: Number(r.grams),
           exclusionLabel: r.exclusionLabel.trim() || null,
         })),
+      );
+      setStatusMsg(
+        res.item
+          ? `Техкарта сохранена — вес «${res.item.name}» пересчитан: ${res.item.weightGrams} г (обновлено на витрине)`
+          : 'Техкарта обновлена',
       );
     } else if (kind === 'addon') {
       await apiClient.saveAddonRecipe(
@@ -130,10 +135,13 @@ export function AdminMenuRecipesTab({
           grams: Number(r.grams),
         })),
       );
+      setStatusMsg('Техкарта добавки обновлена');
     }
-    setStatusMsg('Техкарта обновлена');
     await loadAll();
+    await onCatalogChanged();
   };
+
+  const draftTotalGrams = recipeDraft.reduce((sum, r) => sum + Math.max(0, Math.round(Number(r.grams) || 0)), 0);
 
   return (
     <div className="space-y-4">
@@ -463,29 +471,36 @@ export function AdminMenuRecipesTab({
           ))}
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              setRecipeDraft((prev) => [
-                ...prev,
-                { ingredientId: ingredients[0]?.id || 'chicken', grams: 30, exclusionLabel: '' },
-              ])
-            }
-            className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-[#262320] px-3 py-2 text-[12.5px] font-semibold text-[#F7F2EA]"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Добавить ингредиент</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[12.5px] font-bold text-[#9B9184] tabular-nums">
+            Суммарный выход по техкарте:{' '}
+            <span className="text-[#E5A93C]">{draftTotalGrams} г</span>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => void handleSaveRecipe()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-4 py-2 text-[12.5px] font-bold text-white"
-          >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Сохранить техкарту</span>
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setRecipeDraft((prev) => [
+                  ...prev,
+                  { ingredientId: ingredients[0]?.id || 'chicken', grams: 30, exclusionLabel: '' },
+                ])
+              }
+              className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-[#262320] px-3 py-2 text-[12.5px] font-semibold text-[#F7F2EA]"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Добавить ингредиент</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSaveRecipe()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-4 py-2 text-[12.5px] font-bold text-white"
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Сохранить техкарту</span>
+            </button>
+          </div>
         </div>
       </section>
     </div>

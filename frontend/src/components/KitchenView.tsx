@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   BellRing,
+  BookOpen,
   Check,
   Clock,
   FlaskConical,
@@ -12,10 +14,14 @@ import {
   X,
 } from 'lucide-react';
 import { READY_TIME_OPTIONS } from '../data/menu';
+import { apiClient } from '../services/apiClient';
 import type {
   AddonItem,
   BackendOrder,
+  BackendOrderLine,
   DrinkItem,
+  KitchenRecipesResponse,
+  KitchenStockSummary,
   OrderSource,
   ReadyTimeMinutes,
   ShawarmaItem,
@@ -23,11 +29,15 @@ import type {
 } from '../types/menu';
 import { formatPriceRub } from '../utils/menuLogic';
 import { unlockKitchenAudio } from '../utils/kitchenAudio';
+import { CookStockModal } from './kitchen/CookStockModal';
+import { CookTechCardsTab } from './kitchen/CookTechCardsTab';
+import { RecipeSheetModal } from './kitchen/RecipeSheetModal';
 import { StopListModal } from './StopListModal';
 import { WindowOrderModal } from './WindowOrderModal';
 
 interface KitchenViewProps {
   role: UserRole;
+  refreshKey?: number;
   orders: BackendOrder[];
   waitMinutes: ReadyTimeMinutes;
   menuItems: readonly ShawarmaItem[];
@@ -70,6 +80,7 @@ function formatArrivalClock(createdAtIso: string): string {
 
 export function KitchenView({
   role,
+  refreshKey = 0,
   orders,
   waitMinutes,
   menuItems,
@@ -88,11 +99,33 @@ export function KitchenView({
   onCancelOrder,
 }: KitchenViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [kitchenTab, setKitchenTab] = useState<'orders' | 'recipes'>('orders');
   const [isStopListOpen, setIsStopListOpen] = useState(false);
   const [isWindowOpen, setIsWindowOpen] = useState(false);
+  const [isStockModalOpen, setIsStockModalOpen] = useState(false);
+  const [recipeLine, setRecipeLine] = useState<BackendOrderLine | null>(null);
+  const [stockSummary, setStockSummary] = useState<KitchenStockSummary | null>(null);
+  const [recipesData, setRecipesData] = useState<KitchenRecipesResponse | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
   const [testingOrder, setTestingOrder] = useState(false);
+
+  const loadKitchenContext = useCallback(async () => {
+    try {
+      const [stock, recipes] = await Promise.all([
+        apiClient.getKitchenStock(),
+        apiClient.getKitchenRecipes(),
+      ]);
+      setStockSummary(stock);
+      setRecipesData(recipes);
+    } catch {
+      // Non-fatal: order controls remain usable if offline briefly
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadKitchenContext();
+  }, [loadKitchenContext, refreshKey]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -153,6 +186,27 @@ export function KitchenView({
 
             <button
               type="button"
+              onClick={() => setIsStockModalOpen(true)}
+              className={
+                (stockSummary?.criticalItems.length || 0) > 0
+                  ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C]/25 px-3 text-[12.5px] font-extrabold text-[#FF7A80] ring-1 ring-[#C8232C]/50'
+                  : (stockSummary?.lowItems.length || 0) > 0
+                    ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500/20 px-3 text-[12.5px] font-extrabold text-amber-300 ring-1 ring-amber-400/40'
+                    : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 text-[12.5px] font-bold text-emerald-300'
+              }
+            >
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {(stockSummary?.criticalItems.length || 0) > 0
+                  ? `Крит. остаток (${stockSummary?.criticalItems.length})`
+                  : (stockSummary?.lowItems.length || 0) > 0
+                    ? `Мало: ${stockSummary?.lowItems.length}`
+                    : 'Остатки ОК'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsStopListOpen(true)}
               className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12.5px] font-semibold text-[#F7F2EA] hover:bg-[#322E2A]"
             >
@@ -190,31 +244,59 @@ export function KitchenView({
           </div>
         </div>
 
-        {/* Global wait time switcher */}
+        {/* Tabs + Global wait time switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
-          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#E5DDD2]">
-            <Clock className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
-            <span>Текущее ожидание на точке:</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setKitchenTab('orders')}
+              className={
+                kitchenTab === 'orders'
+                  ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#C8232C] px-3.5 text-[12.5px] font-bold text-white'
+                  : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] px-3.5 text-[12.5px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
+              }
+            >
+              Заказы ({activeOrders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setKitchenTab('recipes')}
+              className={
+                kitchenTab === 'recipes'
+                  ? 'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-3.5 text-[12.5px] font-bold text-white'
+                  : 'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3.5 text-[12.5px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
+              }
+            >
+              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Техкарты</span>
+            </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5">
-            {READY_TIME_OPTIONS.map((minutes) => {
-              const active = waitMinutes === minutes;
-              return (
-                <button
-                  key={minutes}
-                  type="button"
-                  onClick={() => void onChangeWaitTime(minutes)}
-                  className={
-                    active
-                      ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[13px] font-extrabold text-[#121110] tabular-nums'
-                      : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-[#B9B0A4] tabular-nums hover:bg-[#24211E]'
-                  }
-                >
-                  {minutes} мин
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#E5DDD2]">
+              <Clock className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
+              <span>Ожидание:</span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {READY_TIME_OPTIONS.map((minutes) => {
+                const active = waitMinutes === minutes;
+                return (
+                  <button
+                    key={minutes}
+                    type="button"
+                    onClick={() => void onChangeWaitTime(minutes)}
+                    className={
+                      active
+                        ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[13px] font-extrabold text-[#121110] tabular-nums'
+                        : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-[#B9B0A4] tabular-nums hover:bg-[#24211E]'
+                    }
+                  >
+                    {minutes} мин
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </section>
@@ -226,8 +308,16 @@ export function KitchenView({
         </div>
       ) : null}
 
-      {/* Active orders feed */}
-      {activeOrders.length === 0 ? (
+      {kitchenTab === 'recipes' ? (
+        <CookTechCardsTab
+          menuItems={menuItems}
+          addons={addons}
+          menuRecipes={recipesData?.menuRecipes || []}
+          addonRecipes={recipesData?.addonRecipes || []}
+          ingredients={recipesData?.ingredients || stockSummary?.ingredients || []}
+          sauceRule={recipesData?.sauceRule}
+        />
+      ) : activeOrders.length === 0 ? (
         <div className="rounded-2xl bg-[#1C1A18] px-6 py-12 text-center">
           <p className="font-display text-[17px] font-bold text-[#F7F2EA]">Активных заказов пока нет</p>
           <p className="mt-1 text-[13px] text-[#9B9184]">
@@ -296,13 +386,25 @@ export function KitchenView({
                   <ul className="mt-3 space-y-2.5">
                     {order.items.map((line, idx) => (
                       <li key={idx} className="rounded-xl bg-[#141210] p-3">
-                        <div className="flex items-baseline justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-display text-[16px] font-extrabold text-white">
                             {line.name} ×{line.quantity}
                           </span>
-                          <span className="text-[13px] font-bold text-[#9B9184] tabular-nums">
-                            {formatPriceRub(line.lineTotalRub)}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            {line.kind === 'shawarma' ? (
+                              <button
+                                type="button"
+                                onClick={() => setRecipeLine(line)}
+                                className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 rounded-lg bg-[#262320] px-2 py-1 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A]"
+                              >
+                                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Техкарта</span>
+                              </button>
+                            ) : null}
+                            <span className="text-[13px] font-bold text-[#9B9184] tabular-nums">
+                              {formatPriceRub(line.lineTotalRub)}
+                            </span>
+                          </div>
                         </div>
 
                         {(line.removedIngredients.length > 0 || line.addons.length > 0) ? (
@@ -318,9 +420,13 @@ export function KitchenView({
                             {line.addons.map((addon) => (
                               <span
                                 key={addon.id}
-                                className="rounded-md bg-[#E5A93C] px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-[#121110]"
+                                className={
+                                  addon.id === 'double-meat' || addon.id === 'cheese'
+                                    ? 'rounded-md bg-[#E5A93C] px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-[#121110]'
+                                    : 'rounded-md bg-emerald-500/25 px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-emerald-300 ring-1 ring-emerald-400/40'
+                                }
                               >
-                                + ДОП. {addon.name}
+                                + {addon.name}
                               </span>
                             ))}
                           </div>
@@ -425,6 +531,24 @@ export function KitchenView({
         defaultWaitMinutes={waitMinutes}
         onCreate={onCreateWindowOrder}
         onClose={() => setIsWindowOpen(false)}
+      />
+
+      <RecipeSheetModal
+        line={recipeLine}
+        sauceRule={recipesData?.sauceRule}
+        menuRecipes={recipesData?.menuRecipes || []}
+        addonRecipes={recipesData?.addonRecipes || []}
+        ingredients={recipesData?.ingredients || stockSummary?.ingredients || []}
+        onClose={() => setRecipeLine(null)}
+      />
+
+      <CookStockModal
+        isOpen={isStockModalOpen}
+        role={role}
+        ingredients={stockSummary?.ingredients || []}
+        cookCanEditStock={Boolean(stockSummary?.cookCanEditStock)}
+        onUpdated={loadKitchenContext}
+        onClose={() => setIsStockModalOpen(false)}
       />
     </div>
   );

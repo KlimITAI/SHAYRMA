@@ -1,7 +1,8 @@
 import { Router } from 'express';
+import { toGramsFromInput } from '../config/units.mjs';
 import { requireRole } from '../middleware/auth.mjs';
 
-export function createAdminRoutes({ db, hub, orderService }) {
+export function createAdminRoutes({ db, hub, orderService, notifications = null }) {
   const router = Router();
   router.use(requireRole('admin'));
 
@@ -31,11 +32,19 @@ export function createAdminRoutes({ db, hub, orderService }) {
 
   router.post('/inventory/restock', async (req, res) => {
     const { ingredientId, amount, unit = 'g', mode = 'add', note = '' } = req.body || {};
-    const num = Number(amount);
-    if (!ingredientId || !Number.isFinite(num) || num < 0) {
-      return res.status(400).json({ error: 'Укажите ингредиент и корректное количество' });
+    const ingredients = await db.listIngredients();
+    const targetIng = ingredients.find((i) => i.id === ingredientId);
+    if (!targetIng) {
+      return res.status(400).json({ error: 'Укажите ингредиент' });
     }
-    const gramsDelta = unit === 'kg' ? Math.round(num * 1000) : Math.round(num);
+    const gramsDelta = toGramsFromInput({
+      amount,
+      unit,
+      pieceWeightGrams: targetIng.pieceWeightGrams,
+    });
+    if (gramsDelta === null) {
+      return res.status(400).json({ error: 'Укажите корректное количество' });
+    }
     const ingredient = await db.recordIngredientRestock({
       ingredientId,
       gramsDelta,
@@ -45,6 +54,113 @@ export function createAdminRoutes({ db, hub, orderService }) {
     });
     hub.broadcastToStaff('inventory:updated', { ingredientId });
     return res.json({ ingredient });
+  });
+
+  router.post('/inventory/open-shift', async (req, res) => {
+    const rawEntries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const ingredients = await db.listIngredients();
+    const byId = new Map(ingredients.map((i) => [i.id, i]));
+    const normalized = [];
+
+    for (const row of rawEntries) {
+      const target = byId.get(row.ingredientId);
+      if (!target) continue;
+      const grams = toGramsFromInput({
+        amount: row.amount ?? row.grams,
+        unit: row.unit || 'g',
+        pieceWeightGrams: target.pieceWeightGrams,
+      });
+      if (grams !== null) {
+        normalized.push({ ingredientId: target.id, grams });
+      }
+    }
+
+    const updated = await db.batchOpenShift({ entries: normalized, actorUserId: req.authUser.id });
+    hub.broadcastToStaff('inventory:updated', { mode: 'open-shift' });
+    res.json({ ingredients: updated });
+  });
+
+  router.post('/inventory/write-off', async (req, res) => {
+    const { ingredientId, amount, unit = 'g', reason = '' } = req.body || {};
+    const ingredients = await db.listIngredients();
+    const targetIng = ingredients.find((i) => i.id === ingredientId);
+    if (!targetIng) {
+      return res.status(400).json({ error: 'Укажите ингредиент' });
+    }
+    const gramsDelta = toGramsFromInput({
+      amount,
+      unit,
+      pieceWeightGrams: targetIng.pieceWeightGrams,
+    });
+    if (!gramsDelta || gramsDelta <= 0) {
+      return res.status(400).json({ error: 'Укажите положительное количество для списания' });
+    }
+    if (!String(reason || '').trim()) {
+      return res.status(400).json({ error: 'Укажите причину списания (брак, порча, персонал)' });
+    }
+    const ingredient = await db.recordIngredientWriteOff({
+      ingredientId,
+      gramsDelta,
+      reason: String(reason).trim(),
+      actorUserId: req.authUser.id,
+    });
+    hub.broadcastToStaff('inventory:updated', { ingredientId, mode: 'write-off' });
+    return res.json({ ingredient });
+  });
+
+  router.patch('/inventory/:ingredientId/threshold', async (req, res) => {
+    const warningGrams = Number(req.body?.warningGrams);
+    const targetGrams = req.body?.targetGrams !== undefined ? Number(req.body.targetGrams) : null;
+    if (!Number.isFinite(warningGrams) || warningGrams < 0) {
+      return res.status(400).json({ error: 'Укажите корректный порог предупреждения' });
+    }
+    const ingredient = await db.updateIngredientThreshold({
+      ingredientId: req.params.ingredientId,
+      warningGrams,
+      targetGrams,
+    });
+    hub.broadcastToStaff('inventory:updated', { ingredientId: req.params.ingredientId });
+    return res.json({ ingredient });
+  });
+
+  router.post('/inventory/reconcile', async (req, res) => {
+    const rawActuals = Array.isArray(req.body?.actuals) ? req.body.actuals : [];
+    const ingredients = await db.listIngredients();
+    const byId = new Map(ingredients.map((i) => [i.id, i]));
+    const normalized = rawActuals.map((row) => {
+      const target = byId.get(row.ingredientId);
+      if (row.actualAmount === '' || row.actualAmount === null || row.actualAmount === undefined) {
+        return { ingredientId: row.ingredientId, actualGrams: row.actualGrams ?? null };
+      }
+      const grams = toGramsFromInput({
+        amount: row.actualAmount,
+        unit: row.unit || 'g',
+        pieceWeightGrams: target?.pieceWeightGrams || 0,
+      });
+      return { ingredientId: row.ingredientId, actualGrams: grams };
+    });
+
+    await db.saveClosingReconciliation({ actuals: normalized });
+    const report = await db.getEveningReport({});
+    hub.broadcastToStaff('inventory:updated', { mode: 'reconcile' });
+    res.json(report);
+  });
+
+  router.patch('/settings/cook-stock', async (req, res) => {
+    const cookCanEditStock = await db.setCookCanEditStock(Boolean(req.body?.cookCanEditStock));
+    hub.broadcastToStaff('inventory:updated', { cookCanEditStock });
+    hub.broadcastAll('catalog:updated', { cookCanEditStock });
+    res.json({ cookCanEditStock });
+  });
+
+  router.post('/inventory/send-telegram-report', async (req, res) => {
+    const dateFrom = req.body?.dateFrom ? String(req.body.dateFrom) : null;
+    const dateTo = req.body?.dateTo ? String(req.body.dateTo) : null;
+    const report = await db.getEveningReport({ dateFrom, dateTo });
+    const result = notifications
+      ? await notifications.sendReportToAdmins(report.summaryText)
+      : { sentCount: 0 };
+    res.json({ ok: true, sentCount: result.sentCount, summaryText: report.summaryText });
   });
 
   router.get('/catalog', async (_req, res) => {
@@ -89,9 +205,12 @@ export function createAdminRoutes({ db, hub, orderService }) {
   });
 
   router.put('/recipes/menu/:menuItemId', async (req, res) => {
-    await db.saveMenuRecipe(req.params.menuItemId, Array.isArray(req.body?.rows) ? req.body.rows : []);
-    hub.broadcastToStaff('catalog:updated', { kind: 'recipe', id: req.params.menuItemId });
-    res.json({ ok: true });
+    const item = await db.saveMenuRecipe(
+      req.params.menuItemId,
+      Array.isArray(req.body?.rows) ? req.body.rows : [],
+    );
+    hub.broadcastAll('catalog:updated', { kind: 'recipe', id: req.params.menuItemId });
+    res.json({ ok: true, item });
   });
 
   router.put('/recipes/addon/:addonId', async (req, res) => {

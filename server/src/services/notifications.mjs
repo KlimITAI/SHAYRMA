@@ -222,5 +222,26 @@ export function createNotificationService({ db, config, fetchFn = globalThis.fet
         await sendDirectMessengerText(order.platform, order.platformUserId, message);
       }
     },
+
+    async sendReportToAdmins(text) {
+      const staff = await db.listStaffRecipients();
+      const admins = staff.filter((m) => m.role === 'admin');
+      let sentCount = 0;
+      for (const admin of admins) {
+        if (admin.platform === 'telegram' && config.telegramBotToken) {
+          const res = await callTelegram('sendMessage', {
+            chat_id: String(admin.platformUserId),
+            text,
+          });
+          if (res?.message_id) sentCount += 1;
+        } else if (admin.platform === 'max' && config.maxBotToken) {
+          const res = await callMax('POST', `/messages?user_id=${encodeURIComponent(String(admin.platformUserId))}`, {
+            text,
+          });
+          if (res?.message?.body?.mid) sentCount += 1;
+        }
+      }
+      return { sentCount };
+    },
   };
 }

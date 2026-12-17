@@ -1,39 +1,77 @@
 import { useCallback, useEffect, useState } from 'react';
-import { PackagePlus } from 'lucide-react';
+import { ChevronDown, ChevronUp, MinusCircle, PackagePlus, Sunrise } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
-import type { EveningReport } from '../../types/menu';
-import { formatPriceRub } from '../../utils/menuLogic';
+import type { EveningReport, IngredientStock } from '../../types/menu';
+import {
+  formatStockQuantity,
+  getStockHealthLevel,
+  getStockPercent,
+  gramsToInputValue,
+} from '../../utils/stockFormat';
 
-function formatGrams(grams: number): string {
-  if (Math.abs(grams) >= 1000) {
-    const kg = (grams / 1000).toFixed(2).replace('.', ',');
-    return `${grams} г (${kg} кг)`;
-  }
-  return `${grams} г`;
-}
+const WRITE_OFF_REASONS = ['Брак', 'Порча', 'Персонал'];
 
-export function AdminInventoryTab({ refreshKey }: { refreshKey: number }) {
+export function AdminInventoryTab({
+  refreshKey,
+  onCatalogChanged,
+}: {
+  refreshKey: number;
+  onCatalogChanged?: () => Promise<void>;
+}) {
   const [report, setReport] = useState<EveningReport | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [actionMode, setActionMode] = useState<'restock' | 'writeoff'>('restock');
   const [ingredientId, setIngredientId] = useState('chicken');
   const [amount, setAmount] = useState('');
-  const [unit, setUnit] = useState<'g' | 'kg'>('kg');
-  const [mode, setMode] = useState<'add' | 'set_morning'>('add');
+  const [unit, setUnit] = useState<'g' | 'kg' | 'pcs'>('kg');
+  const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [isShiftOpenExpanded, setIsShiftOpenExpanded] = useState(false);
+  const [shiftOpenDraft, setShiftOpenDraft] = useState<
+    Record<string, { amount: string; unit: 'g' | 'kg' | 'pcs' }>
+  >({});
+  const [thresholdDraft, setThresholdDraft] = useState<Record<string, string>>({});
+
+  const hydrateDrafts = (ingredients: readonly IngredientStock[]) => {
+    setShiftOpenDraft((prev) => {
+      if (Object.keys(prev).length > 0) return prev;
+      const next: Record<string, { amount: string; unit: 'g' | 'kg' | 'pcs' }> = {};
+      for (const ing of ingredients) {
+        const u: 'g' | 'kg' | 'pcs' = ing.unit === 'pcs' ? 'pcs' : 'kg';
+        next[ing.id] = {
+          amount: gramsToInputValue(ing.morningGrams, u, ing.pieceWeightGrams),
+          unit: u,
+        };
+      }
+      return next;
+    });
+    setThresholdDraft((prev) => {
+      const next = { ...prev };
+      for (const ing of ingredients) {
+        if (next[ing.id] === undefined) {
+          next[ing.id] = String(ing.warningGrams);
+        }
+      }
+      return next;
+    });
+  };
 
   const loadReport = useCallback(async () => {
     setLoadError(null);
     try {
       const data = await apiClient.getEveningReport();
       setReport(data);
+      hydrateDrafts(data.ingredients);
       setIngredientId((prev) =>
         data.ingredients.length > 0 && !data.ingredients.some((i) => i.id === prev)
           ? data.ingredients[0].id
           : prev,
       );
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить отчёт склада');
+      setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить данные склада');
     }
   }, []);
 
@@ -41,27 +79,77 @@ export function AdminInventoryTab({ refreshKey }: { refreshKey: number }) {
     void loadReport();
   }, [loadReport, refreshKey]);
 
-  const handleRestock = async (e: React.FormEvent) => {
+  const handleSelectIngredient = (nextId: string) => {
+    setIngredientId(nextId);
+    const target = report?.ingredients.find((i) => i.id === nextId);
+    if (target?.unit === 'pcs') setUnit('pcs');
+    else if (unit === 'pcs') setUnit('kg');
+  };
+
+  const handleStockAction = async (e: React.FormEvent) => {
     e.preventDefault();
     const numeric = Number(String(amount).replace(',', '.'));
-    if (!Number.isFinite(numeric) || numeric < 0) {
-      setFeedback('Укажите корректное количество');
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      setFeedback('Укажите положительное количество');
       return;
     }
+
     setSaving(true);
     setFeedback(null);
     try {
-      await apiClient.restockIngredient({
-        ingredientId,
-        amount: numeric,
-        unit,
-        mode,
-      });
+      if (actionMode === 'restock') {
+        await apiClient.restockIngredient({
+          ingredientId,
+          amount: numeric,
+          unit,
+          mode: 'add',
+        });
+        setFeedback('Приход успешно записан');
+      } else {
+        const cleanReason = reason.trim();
+        if (!cleanReason) {
+          setFeedback('Укажите обязательную причину списания (брак, порча, персонал)');
+          setSaving(false);
+          return;
+        }
+        await apiClient.writeOffIngredient({
+          ingredientId,
+          amount: numeric,
+          unit,
+          reason: cleanReason,
+        });
+        setReason('');
+        setFeedback('Списание зафиксировано в журнале смены');
+      }
       setAmount('');
-      setFeedback('Остатки склада обновлены');
       await loadReport();
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Ошибка обновления склада');
+      setFeedback(err instanceof Error ? err.message : 'Ошибка операции со складом');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpenShiftSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!report) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const entries = report.ingredients.map((ing) => {
+        const draft = shiftOpenDraft[ing.id];
+        return {
+          ingredientId: ing.id,
+          amount: Number(String(draft?.amount || '0').replace(',', '.')) || 0,
+          unit: draft?.unit || (ing.unit === 'pcs' ? 'pcs' : 'kg'),
+        };
+      });
+      await apiClient.batchOpenShift(entries);
+      setIsShiftOpenExpanded(false);
+      setFeedback('Стартовые остатки на открытие смены сохранены по всем позициям');
+      await loadReport();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Не удалось открыть смену');
     } finally {
       setSaving(false);
     }
@@ -82,57 +170,156 @@ export function AdminInventoryTab({ refreshKey }: { refreshKey: number }) {
             </button>
           </div>
         ) : (
-          'Загружаем склад и вечерний отчёт...'
+          'Загружаем склад и остатки...'
         )}
       </div>
     );
   }
 
+  const activeIng = report.ingredients.find((i) => i.id === ingredientId);
+
   return (
     <div className="space-y-4">
-      {/* Revenue summary cards */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <div className="rounded-2xl bg-[#1C1A18] p-3.5">
-          <div className="text-[11.5px] font-semibold text-[#9B9184]">Выручка за день</div>
-          <div className="font-display mt-1 text-[20px] font-black text-[#E5A93C] tabular-nums">
-            {formatPriceRub(report.revenue.totalRevenueRub)}
-          </div>
-        </div>
-        <div className="rounded-2xl bg-[#1C1A18] p-3.5">
-          <div className="text-[11.5px] font-semibold text-[#9B9184]">Онлайн (TG / MAX / Сайт)</div>
-          <div className="font-display mt-1 text-[18px] font-extrabold text-[#F7F2EA] tabular-nums">
-            {formatPriceRub(report.revenue.onlineRevenueRub)}
-          </div>
-          <div className="text-[11px] text-[#9B9184] tabular-nums">{report.revenue.onlineCount} зак.</div>
-        </div>
-        <div className="rounded-2xl bg-[#1C1A18] p-3.5">
-          <div className="text-[11.5px] font-semibold text-[#9B9184]">Окно (оффлайн)</div>
-          <div className="font-display mt-1 text-[18px] font-extrabold text-[#F7F2EA] tabular-nums">
-            {formatPriceRub(report.revenue.windowRevenueRub)}
-          </div>
-          <div className="text-[11px] text-[#9B9184] tabular-nums">{report.revenue.windowCount} зак.</div>
-        </div>
-        <div className="rounded-2xl bg-[#1C1A18] p-3.5">
-          <div className="text-[11.5px] font-semibold text-[#9B9184]">Заказов · Ср. чек</div>
-          <div className="font-display mt-1 text-[18px] font-extrabold text-[#F7F2EA] tabular-nums">
-            {report.revenue.ordersCount} · {formatPriceRub(report.revenue.averageCheckRub)}
-          </div>
-        </div>
-      </div>
+      {/* Shift opening + Cook permission bar */}
+      <section className="rounded-2xl bg-[#1C1A18] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setIsShiftOpenExpanded((v) => !v)}
+            className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl bg-[#E5A93C] px-4 text-[13px] font-extrabold text-[#121110] hover:bg-[#f0b74d]"
+          >
+            <Sunrise className="h-4 w-4" aria-hidden="true" />
+            <span>Открытие смены (стартовые остатки)</span>
+            {isShiftOpenExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </button>
 
-      {/* Morning stock / Restock form */}
-      <form onSubmit={handleRestock} className="rounded-2xl bg-[#1C1A18] p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <PackagePlus className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
-          <h2 className="font-display text-[15px] font-extrabold text-[#F7F2EA]">
-            Утренний приход и пополнение склада
-          </h2>
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#141210] px-3 py-2 text-[12.5px] font-semibold text-[#E5DDD2]">
+            <input
+              type="checkbox"
+              checked={report.cookCanEditStock}
+              onChange={async (e) => {
+                const enabled = e.target.checked;
+                await apiClient.setCookCanEditStock(enabled);
+                setFeedback(
+                  enabled
+                    ? 'Повару разрешён ввод утренних остатков и прихода'
+                    : 'Редактирование склада поваром отключено',
+                );
+                await loadReport();
+                if (onCatalogChanged) await onCatalogChanged();
+              }}
+              className="h-4 w-4 accent-[#E5A93C]"
+            />
+            <span>Разрешить повару ввод остатков/прихода</span>
+          </label>
+        </div>
+
+        {isShiftOpenExpanded ? (
+          <form onSubmit={handleOpenShiftSubmit} className="space-y-3 border-t border-white/[0.06] pt-3">
+            <p className="text-[12px] text-[#9B9184]">
+              Укажите стартовые остатки на смену ({report.shiftDate}). Для лаваша можно переключать штуки (`шт`) и граммы (`г`).
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {report.ingredients.map((ing) => {
+                const draft = shiftOpenDraft[ing.id] || {
+                  amount: gramsToInputValue(ing.morningGrams, ing.unit === 'pcs' ? 'pcs' : 'kg', ing.pieceWeightGrams),
+                  unit: (ing.unit === 'pcs' ? 'pcs' : 'kg') as 'g' | 'kg' | 'pcs',
+                };
+                return (
+                  <div key={ing.id} className="flex items-center justify-between gap-2 rounded-xl bg-[#141210] px-3 py-2">
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-[#F7F2EA]">
+                      {ing.name}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={draft.amount}
+                        onChange={(e) =>
+                          setShiftOpenDraft((prev) => ({
+                            ...prev,
+                            [ing.id]: { ...draft, amount: e.target.value },
+                          }))
+                        }
+                        aria-label={`Стартовый остаток ${ing.name}`}
+                        className="w-20 rounded-lg bg-[#1C1A18] px-2 py-1.5 text-right text-[13px] font-bold text-white tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextUnit: 'g' | 'kg' | 'pcs' =
+                            ing.unit === 'pcs'
+                              ? draft.unit === 'pcs'
+                                ? 'g'
+                                : 'pcs'
+                              : draft.unit === 'kg'
+                                ? 'g'
+                                : 'kg';
+                          setShiftOpenDraft((prev) => ({
+                            ...prev,
+                            [ing.id]: { ...draft, unit: nextUnit },
+                          }));
+                        }}
+                        className="min-w-[38px] cursor-pointer rounded-lg bg-[#262320] px-2 py-1.5 text-[12px] font-bold text-[#E5A93C]"
+                      >
+                        {draft.unit === 'pcs' ? 'шт' : draft.unit === 'kg' ? 'кг' : 'г'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-[44px] cursor-pointer rounded-xl bg-[#C8232C] px-5 text-[13.5px] font-bold text-white hover:bg-[#DA2B35] disabled:opacity-50"
+            >
+              {saving ? 'Сохраняем...' : 'Открыть смену и сохранить остатки'}
+            </button>
+          </form>
+        ) : null}
+      </section>
+
+      {/* + Приход / - Списание */}
+      <form onSubmit={handleStockAction} className="rounded-2xl bg-[#1C1A18] p-4 space-y-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActionMode('restock');
+              setFeedback(null);
+            }}
+            className={
+              actionMode === 'restock'
+                ? 'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-[13px] font-bold text-white'
+                : 'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3.5 text-[13px] font-semibold text-[#B9B0A4]'
+            }
+          >
+            <PackagePlus className="h-4 w-4" aria-hidden="true" />
+            <span>+ Приход</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActionMode('writeoff');
+              setFeedback(null);
+            }}
+            className={
+              actionMode === 'writeoff'
+                ? 'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-3.5 text-[13px] font-bold text-white'
+                : 'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3.5 text-[13px] font-semibold text-[#B9B0A4]'
+            }
+          >
+            <MinusCircle className="h-4 w-4" aria-hidden="true" />
+            <span>− Списание (Брак / Порча / Персонал)</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
           <select
             value={ingredientId}
-            onChange={(e) => setIngredientId(e.target.value)}
+            onChange={(e) => handleSelectIngredient(e.target.value)}
             aria-label="Ингредиент"
             className="min-h-[44px] rounded-xl bg-[#141210] px-3 text-[13.5px] font-semibold text-white"
           >
@@ -149,82 +336,139 @@ export function AdminInventoryTab({ refreshKey }: { refreshKey: number }) {
               inputMode="decimal"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              placeholder={unit === 'kg' ? 'Например: 5' : 'Например: 1500'}
+              placeholder={unit === 'pcs' ? 'Штук (шт)' : unit === 'kg' ? 'Напр. 2.5' : 'Напр. 300'}
               className="min-h-[44px] w-full rounded-xl bg-[#141210] px-3 text-[14px] text-white placeholder-[#70675D]"
             />
             <button
               type="button"
-              onClick={() => setUnit((u) => (u === 'kg' ? 'g' : 'kg'))}
+              onClick={() =>
+                setUnit((u) => {
+                  if (activeIng?.unit === 'pcs') return u === 'pcs' ? 'g' : 'pcs';
+                  return u === 'kg' ? 'g' : 'kg';
+                })
+              }
               className="min-h-[44px] shrink-0 cursor-pointer rounded-xl bg-[#262320] px-3 text-[13px] font-bold text-[#E5A93C]"
             >
-              {unit === 'kg' ? 'кг' : 'г'}
+              {unit === 'pcs' ? 'шт' : unit === 'kg' ? 'кг' : 'г'}
             </button>
           </div>
 
-          <select
-            value={mode}
-            onChange={(e) => setMode(e.target.value as 'add' | 'set_morning')}
-            aria-label="Режим внесения"
-            className="min-h-[44px] rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-white"
-          >
-            <option value="add">+ Пополнение в смену</option>
-            <option value="set_morning">Задать утренний остаток</option>
-          </select>
-
-          <button
-            type="submit"
-            disabled={saving || !amount}
-            className="min-h-[44px] cursor-pointer rounded-xl bg-[#C8232C] px-4 text-[13.5px] font-bold text-white hover:bg-[#DA2B35] disabled:opacity-50"
-          >
-            {saving ? 'Сохраняем...' : 'Внести'}
-          </button>
+          {actionMode === 'writeoff' ? (
+            <div className="sm:col-span-2 flex flex-col gap-1.5">
+              <div className="flex gap-1.5">
+                {WRITE_OFF_REASONS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setReason(preset)}
+                    className="cursor-pointer rounded-lg bg-[#262320] px-2.5 py-1 text-[11.5px] font-bold text-[#E5DDD2] hover:bg-[#322E2A]"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Причина списания (обязательно)"
+                  className="min-h-[42px] w-full rounded-xl bg-[#141210] px-3 text-[13px] text-white placeholder-[#70675D]"
+                />
+                <button
+                  type="submit"
+                  disabled={saving || !amount || !reason.trim()}
+                  className="min-h-[42px] shrink-0 cursor-pointer rounded-xl bg-[#C8232C] px-4 text-[13px] font-bold text-white disabled:opacity-50"
+                >
+                  Списать
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="sm:col-span-2 flex justify-end">
+              <button
+                type="submit"
+                disabled={saving || !amount}
+                className="min-h-[44px] w-full cursor-pointer rounded-xl bg-emerald-600 px-5 text-[13.5px] font-bold text-white hover:bg-emerald-500 disabled:opacity-50 sm:w-auto"
+              >
+                {saving ? 'Сохраняем...' : 'Добавить приход'}
+              </button>
+            </div>
+          )}
         </div>
 
         {feedback ? <p className="text-[12.5px] font-semibold text-[#E5A93C]">{feedback}</p> : null}
       </form>
 
-      {/* Evening accounting table */}
-      <div className="overflow-x-auto rounded-2xl bg-[#1C1A18] p-3.5">
-        <div className="mb-2.5 flex items-center justify-between">
+      {/* Live stock levels with progress bars + configurable thresholds */}
+      <section className="rounded-2xl bg-[#1C1A18] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-[15px] font-extrabold text-[#F7F2EA]">
-            Вечерний отчёт по остаткам ({report.shiftDate})
+            Текущие остатки в реальном времени ({report.shiftDate})
           </h2>
+          <span className="text-[11.5px] text-[#9B9184]">Зелёный: норма · Жёлтый: мало · Красный: крит.</span>
         </div>
 
-        <table className="w-full min-w-[540px] border-collapse text-left text-[12.5px] tabular-nums">
-          <thead>
-            <tr className="border-b border-white/[0.08] text-[#9B9184]">
-              <th className="py-2 pr-3 font-semibold">Ингредиент</th>
-              <th className="px-2 py-2 font-semibold">Было утром</th>
-              <th className="px-2 py-2 font-semibold">Приход за день</th>
-              <th className="px-2 py-2 font-semibold">Расход по заказам</th>
-              <th className="pl-2 py-2 font-semibold">Остаток на вечер</th>
-            </tr>
-          </thead>
-          <tbody>
-            {report.ingredients.map((ing) => {
-              const lowStock = ing.currentGrams <= 500;
-              return (
-                <tr key={ing.id} className="border-b border-white/[0.04] last:border-0">
-                  <td className="py-2.5 pr-3 font-semibold text-[#F7F2EA]">{ing.name}</td>
-                  <td className="px-2 py-2.5 text-[#B9B0A4]">{formatGrams(ing.morningGrams)}</td>
-                  <td className="px-2 py-2.5 text-emerald-400">+{formatGrams(ing.addedTodayGrams)}</td>
-                  <td className="px-2 py-2.5 text-[#FF7A80]">-{formatGrams(ing.deductedTodayGrams)}</td>
-                  <td
-                    className={
-                      lowStock
-                        ? 'pl-2 py-2.5 font-extrabold text-[#FF7A80]'
-                        : 'pl-2 py-2.5 font-extrabold text-[#E5A93C]'
-                    }
-                  >
-                    {formatGrams(ing.currentGrams)}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          {report.ingredients.map((ing) => {
+            const level = getStockHealthLevel(ing);
+            const pct = getStockPercent(ing);
+            const barColor =
+              level === 'critical'
+                ? 'bg-[#C8232C]'
+                : level === 'low'
+                  ? 'bg-[#E5A93C]'
+                  : 'bg-emerald-500';
+            const badgeClass =
+              level === 'critical'
+                ? 'text-[#FF7A80]'
+                : level === 'low'
+                  ? 'text-[#E5A93C]'
+                  : 'text-emerald-400';
+
+            return (
+              <div key={ing.id} className="rounded-xl bg-[#141210] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[13px] font-bold text-[#F7F2EA]">{ing.name}</span>
+                  <span className={`shrink-0 text-[12.5px] font-extrabold tabular-nums ${badgeClass}`}>
+                    {formatStockQuantity(ing.currentGrams, ing.unit, ing.pieceWeightGrams)}
+                  </span>
+                </div>
+
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                  <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#9B9184]">
+                  <span>
+                    Мин. порог (г):
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      value={thresholdDraft[ing.id] ?? String(ing.warningGrams)}
+                      onChange={(e) =>
+                        setThresholdDraft((prev) => ({ ...prev, [ing.id]: e.target.value }))
+                      }
+                      onBlur={async (e) => {
+                        const val = Math.max(0, Math.round(Number(e.target.value)));
+                        if (Number.isFinite(val) && val !== ing.warningGrams) {
+                          await apiClient.updateIngredientThreshold(ing.id, { warningGrams: val });
+                          await loadReport();
+                        }
+                      }}
+                      aria-label={`Порог ${ing.name}`}
+                      className="w-20 rounded-lg bg-[#1C1A18] px-2 py-1 text-right text-[12px] font-bold text-[#E5DDD2] tabular-nums"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 }

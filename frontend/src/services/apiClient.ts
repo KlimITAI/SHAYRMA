@@ -6,6 +6,8 @@ import type {
   DrinkItem,
   EveningReport,
   IngredientStock,
+  KitchenRecipesResponse,
+  KitchenStockSummary,
   MenuRecipeRow,
   ReadyTimeMinutes,
   ShawarmaItem,
@@ -249,6 +251,22 @@ export const apiClient = {
   cancelOrder: (orderId: number) =>
     apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/cancel`, { method: 'POST' }),
 
+  getKitchenStock: () => apiRequest<KitchenStockSummary>('/api/kitchen/stock'),
+
+  getKitchenRecipes: () => apiRequest<KitchenRecipesResponse>('/api/kitchen/recipes'),
+
+  cookRestockIngredient: (body: {
+    ingredientId: string;
+    amount: number;
+    unit: 'g' | 'kg' | 'pcs';
+    mode: 'set_morning' | 'add';
+    note?: string;
+  }) =>
+    apiRequest<{ ingredient: IngredientStock }>('/api/kitchen/stock/restock', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   createFakeTestOrder: () =>
     apiRequest<{ order: BackendOrder }>('/api/admin/test-order', { method: 'POST' }),
 
@@ -271,13 +289,54 @@ export const apiClient = {
   restockIngredient: (body: {
     ingredientId: string;
     amount: number;
-    unit: 'g' | 'kg';
+    unit: 'g' | 'kg' | 'pcs';
     mode: 'set_morning' | 'add';
     note?: string;
   }) =>
     apiRequest<{ ingredient: IngredientStock }>('/api/admin/inventory/restock', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  batchOpenShift: (entries: Array<{ ingredientId: string; amount: number; unit: 'g' | 'kg' | 'pcs' }>) =>
+    apiRequest<{ ingredients: IngredientStock[] }>('/api/admin/inventory/open-shift', {
+      method: 'POST',
+      body: JSON.stringify({ entries }),
+    }),
+
+  writeOffIngredient: (body: {
+    ingredientId: string;
+    amount: number;
+    unit: 'g' | 'kg' | 'pcs';
+    reason: string;
+  }) =>
+    apiRequest<{ ingredient: IngredientStock }>('/api/admin/inventory/write-off', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateIngredientThreshold: (ingredientId: string, body: { warningGrams: number; targetGrams?: number }) =>
+    apiRequest<{ ingredient: IngredientStock }>(`/api/admin/inventory/${encodeURIComponent(ingredientId)}/threshold`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  reconcileClosingStock: (actuals: Array<{ ingredientId: string; actualAmount: string | number; unit: 'g' | 'kg' | 'pcs' }>) =>
+    apiRequest<EveningReport>('/api/admin/inventory/reconcile', {
+      method: 'POST',
+      body: JSON.stringify({ actuals }),
+    }),
+
+  setCookCanEditStock: (cookCanEditStock: boolean) =>
+    apiRequest<{ cookCanEditStock: boolean }>('/api/admin/settings/cook-stock', {
+      method: 'PATCH',
+      body: JSON.stringify({ cookCanEditStock }),
+    }),
+
+  sendTelegramShiftReport: (dateFrom?: string, dateTo?: string) =>
+    apiRequest<{ ok: boolean; sentCount: number; summaryText: string }>('/api/admin/inventory/send-telegram-report', {
+      method: 'POST',
+      body: JSON.stringify({ dateFrom, dateTo }),
     }),
 
   getAdminCatalog: () =>
@@ -317,7 +376,7 @@ export const apiClient = {
     }),
 
   saveMenuRecipe: (menuItemId: string, rows: Array<{ ingredientId: string; grams: number; exclusionLabel: string | null }>) =>
-    apiRequest<{ ok: boolean }>(`/api/admin/recipes/menu/${menuItemId}`, {
+    apiRequest<{ ok: boolean; item?: ShawarmaItem }>(`/api/admin/recipes/menu/${menuItemId}`, {
       method: 'PUT',
       body: JSON.stringify({ rows }),
     }),

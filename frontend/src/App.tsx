@@ -450,6 +450,7 @@ function AppShell({
             >
               <KitchenView
                 role={role}
+                refreshKey={adminRefreshKey}
                 orders={kitchenOrders}
                 waitMinutes={waitMinutes}
                 menuItems={menuItems}

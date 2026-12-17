@@ -1,7 +1,7 @@
 import { isSuperAdminId } from '../config/env.mjs';
 import { getShopDateString } from '../services/shopSchedule.mjs';
 import { openSqlAdapter } from './dialect.mjs';
-import { buildSchemaStatements } from './schema.mjs';
+import { buildSchemaStatements, ensureSchemaMigrations } from './schema.mjs';
 import {
   SEED_ADDON_RECIPES,
   SEED_ADDONS,
@@ -41,14 +41,34 @@ function mapMenuItemRow(row) {
 }
 
 function mapIngredientRow(row) {
+  const morningGrams = Number(row.morning_grams);
+  const addedTodayGrams = Number(row.added_today_grams);
+  const deductedTodayGrams = Number(row.deducted_today_grams);
+  const manualDeductedTodayGrams = Number(row.manual_deducted_grams || 0);
+  const currentGrams = Number(row.current_grams);
+  const warningGrams = Number(row.warning_grams || 500);
+  const targetGrams = Math.max(warningGrams * 2, Number(row.target_grams || 3000));
+  const actualClosingGrams =
+    row.actual_closing_grams === null || row.actual_closing_grams === undefined
+      ? null
+      : Number(row.actual_closing_grams);
+  const expectedGrams = morningGrams + addedTodayGrams - deductedTodayGrams - manualDeductedTodayGrams;
+
   return {
     id: row.id,
     name: row.name,
     unit: row.unit,
-    morningGrams: Number(row.morning_grams),
-    addedTodayGrams: Number(row.added_today_grams),
-    deductedTodayGrams: Number(row.deducted_today_grams),
-    currentGrams: Number(row.current_grams),
+    pieceWeightGrams: Number(row.piece_weight_grams || 0),
+    morningGrams,
+    addedTodayGrams,
+    deductedTodayGrams,
+    manualDeductedTodayGrams,
+    currentGrams,
+    expectedGrams,
+    warningGrams,
+    targetGrams,
+    actualClosingGrams,
+    discrepancyGrams: actualClosingGrams !== null ? actualClosingGrams - expectedGrams : null,
     shiftDate: row.shift_date,
   };
 }
@@ -90,10 +110,12 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
     for (const stmt of buildSchemaStatements(sql.dialect)) {
       await sql.exec(stmt);
     }
+    await ensureSchemaMigrations(sql);
 
     const defaultSettings = {
       wait_minutes: '15',
       next_order_number: '104',
+      cook_can_edit_stock: '0',
       spot_address_short: 'г. Осинники, ул. Ленина, 106/2',
       spot_pickup_hint: 'ул. Ленина, 106/2, Осинники',
     };
@@ -162,9 +184,20 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       for (const ing of SEED_INGREDIENTS) {
         await sql.run(
           `INSERT INTO ingredients (
-            id, name, unit, morning_grams, added_today_grams, deducted_today_grams, current_grams, shift_date
-          ) VALUES (?, ?, 'g', ?, 0, 0, ?, ?)`,
-          [ing.id, ing.name, ing.morningGrams, ing.morningGrams, shiftDate],
+            id, name, unit, piece_weight_grams, morning_grams, added_today_grams,
+            deducted_today_grams, manual_deducted_grams, current_grams, warning_grams, target_grams, shift_date
+          ) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)`,
+          [
+            ing.id,
+            ing.name,
+            ing.unit || 'g',
+            Number(ing.pieceWeightGrams || 0),
+            ing.morningGrams,
+            ing.morningGrams,
+            Number(ing.warningGrams || 500),
+            Number(ing.targetGrams || ing.morningGrams || 3000),
+            shiftDate,
+          ],
         );
       }
     }
@@ -199,7 +232,8 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
     for (const row of stale) {
       await tx.run(
         `UPDATE ingredients
-         SET morning_grams = ?, added_today_grams = 0, deducted_today_grams = 0, shift_date = ?
+         SET morning_grams = ?, added_today_grams = 0, deducted_today_grams = 0,
+             manual_deducted_grams = 0, actual_closing_grams = NULL, shift_date = ?
          WHERE id = ?`,
         [Number(row.current_grams), shiftDate, row.id],
       );
@@ -245,9 +279,20 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         closeHour: shopConfig.closeHour,
         cutoffMinutes: shopConfig.cutoffMinutes,
         timezone: shopConfig.timezone,
+        cookCanEditStock: map.cook_can_edit_stock === '1',
         spotAddressShort: map.spot_address_short || 'г. Осинники, ул. Ленина, 106/2',
         spotPickupHint: map.spot_pickup_hint || 'ул. Ленина, 106/2, Осинники',
       };
+    },
+
+    async setCookCanEditStock(enabled) {
+      const val = enabled ? '1' : '0';
+      await sql.run(
+        `INSERT INTO shop_settings (key, value) VALUES ('cook_can_edit_stock', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        [val],
+      );
+      return Boolean(enabled);
     },
 
     async setGlobalWaitMinutes(minutes) {
@@ -567,15 +612,34 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
     async saveMenuRecipe(menuItemId, rows) {
       return sql.transaction(async (tx) => {
         await tx.run(`DELETE FROM menu_item_recipes WHERE menu_item_id = ?`, [menuItemId]);
+        let totalGrams = 0;
         for (const row of rows) {
           const grams = Math.max(0, Math.round(Number(row.grams)));
           if (grams <= 0) continue;
+          totalGrams += grams;
           await tx.run(
             `INSERT INTO menu_item_recipes (menu_item_id, ingredient_id, grams, exclusion_label)
              VALUES (?, ?, ?, ?)`,
             [menuItemId, row.ingredientId, grams, row.exclusionLabel || null],
           );
         }
+        const existingDish = await tx.get(`SELECT * FROM menu_items WHERE id = ?`, [menuItemId]);
+        if (existingDish && totalGrams > 0) {
+          const per100 = JSON.parse(existingDish.nutrition_json || '{}');
+          const ratio = totalGrams / 100;
+          const updatedPortion = {
+            protein: Math.round(Number(per100.protein || 0) * ratio),
+            fat: Math.round(Number(per100.fat || 0) * ratio),
+            carbs: Math.round(Number(per100.carbs || 0) * ratio),
+            kcal: Math.round(Number(per100.kcal || 0) * ratio),
+          };
+          await tx.run(
+            `UPDATE menu_items SET weight_grams = ?, nutrition_per_portion_json = ? WHERE id = ?`,
+            [totalGrams, JSON.stringify(updatedPortion), menuItemId],
+          );
+        }
+        const updatedDish = await tx.get(`SELECT * FROM menu_items WHERE id = ?`, [menuItemId]);
+        return updatedDish ? mapMenuItemRow(updatedDish) : null;
       });
     },
 
@@ -605,7 +669,11 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         if (!ing) throw new Error(`Unknown ingredient: ${ingredientId}`);
 
         if (mode === 'set_morning') {
-          const newCurrent = amount + Number(ing.added_today_grams) - Number(ing.deducted_today_grams);
+          const newCurrent =
+            amount +
+            Number(ing.added_today_grams) -
+            Number(ing.deducted_today_grams) -
+            Number(ing.manual_deducted_grams || 0);
           await tx.run(
             `UPDATE ingredients SET morning_grams = ?, current_grams = ? WHERE id = ?`,
             [amount, newCurrent, ingredientId],
@@ -630,6 +698,113 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         const updated = await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]);
         return mapIngredientRow(updated);
       });
+    },
+
+    async batchOpenShift({ entries = [], actorUserId = null }) {
+      return sql.transaction(async (tx) => {
+        const shiftDate = await ensureCurrentShift(tx);
+        const ts = nowIso();
+        for (const entry of entries) {
+          const amount = Math.round(Number(entry.grams));
+          if (!entry.ingredientId || !Number.isFinite(amount) || amount < 0) continue;
+          const ing = await tx.get(`SELECT id FROM ingredients WHERE id = ?`, [entry.ingredientId]);
+          if (!ing) continue;
+          await tx.run(
+            `UPDATE ingredients
+             SET morning_grams = ?, added_today_grams = 0, deducted_today_grams = 0,
+                 manual_deducted_grams = 0, actual_closing_grams = NULL, current_grams = ?
+             WHERE id = ?`,
+            [amount, amount, entry.ingredientId],
+          );
+          await tx.run(
+            `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, actor_user_id, note, shift_date, created_at)
+             VALUES (?, 'shift_open', ?, ?, ?, ?, ?)`,
+            [entry.ingredientId, amount, actorUserId, 'Открытие смены', shiftDate, ts],
+          );
+        }
+        const rows = await tx.all(`SELECT * FROM ingredients ORDER BY name ASC`);
+        return rows.map(mapIngredientRow);
+      });
+    },
+
+    async recordIngredientWriteOff({ ingredientId, gramsDelta, reason, actorUserId = null }) {
+      const amount = Math.round(Number(gramsDelta));
+      const cleanReason = String(reason || '').trim();
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Укажите положительное количество для списания');
+      }
+      if (!cleanReason) {
+        throw new Error('Укажите причину списания (брак, порча, персонал)');
+      }
+
+      return sql.transaction(async (tx) => {
+        const shiftDate = await ensureCurrentShift(tx);
+        const ing = await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]);
+        if (!ing) throw new Error(`Unknown ingredient: ${ingredientId}`);
+
+        await tx.run(
+          `UPDATE ingredients
+           SET manual_deducted_grams = manual_deducted_grams + ?, current_grams = current_grams - ?
+           WHERE id = ?`,
+          [amount, amount, ingredientId],
+        );
+        await tx.run(
+          `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, actor_user_id, note, shift_date, created_at)
+           VALUES (?, 'write_off', ?, ?, ?, ?, ?)`,
+          [ingredientId, -amount, actorUserId, cleanReason, shiftDate, nowIso()],
+        );
+        const updated = await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]);
+        return mapIngredientRow(updated);
+      });
+    },
+
+    async updateIngredientThreshold({ ingredientId, warningGrams, targetGrams = null }) {
+      const safeWarn = Math.max(0, Math.round(Number(warningGrams)));
+      if (!Number.isFinite(safeWarn)) throw new Error('Некорректный порог предупреждения');
+
+      return sql.transaction(async (tx) => {
+        const ing = await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]);
+        if (!ing) throw new Error(`Unknown ingredient: ${ingredientId}`);
+        const safeTarget =
+          targetGrams !== null && Number.isFinite(Number(targetGrams))
+            ? Math.max(safeWarn * 2, Math.round(Number(targetGrams)))
+            : Math.max(safeWarn * 2, Number(ing.target_grams || 3000));
+        await tx.run(
+          `UPDATE ingredients SET warning_grams = ?, target_grams = ? WHERE id = ?`,
+          [safeWarn, safeTarget, ingredientId],
+        );
+        return mapIngredientRow(await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]));
+      });
+    },
+
+    async saveClosingReconciliation({ actuals = [] }) {
+      return sql.transaction(async (tx) => {
+        await ensureCurrentShift(tx);
+        for (const row of actuals) {
+          if (!row.ingredientId) continue;
+          const val = row.actualGrams === null || row.actualGrams === '' ? null : Math.round(Number(row.actualGrams));
+          if (val !== null && (!Number.isFinite(val) || val < 0)) continue;
+          await tx.run(
+            `UPDATE ingredients SET actual_closing_grams = ? WHERE id = ?`,
+            [val, row.ingredientId],
+          );
+        }
+        const rows = await tx.all(`SELECT * FROM ingredients ORDER BY name ASC`);
+        return rows.map(mapIngredientRow);
+      });
+    },
+
+    async getKitchenStockSummary() {
+      const ingredients = await this.listIngredients();
+      const settings = await this.getShopSettings();
+      const lowItems = ingredients.filter((i) => i.currentGrams <= i.warningGrams);
+      const criticalItems = ingredients.filter((i) => i.currentGrams <= Math.round(i.warningGrams * 0.5) || i.currentGrams <= 0);
+      return {
+        ingredients,
+        lowItems,
+        criticalItems,
+        cookCanEditStock: settings.cookCanEditStock,
+      };
     },
 
     async createOrder({
@@ -952,8 +1127,9 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       const endDate = dateTo || targetDate;
 
       const ingredients = await this.listIngredients();
+      const settings = await this.getShopSettings();
       const rows = await sql.all(
-        `SELECT source, status, total_price_rub
+        `SELECT source, status, total_price_rub, items_json
          FROM orders
          WHERE shift_date >= ? AND shift_date <= ? AND status <> 'cancelled'`,
         [targetDate, endDate],
@@ -964,26 +1140,95 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       let windowRevenueRub = 0;
       let onlineCount = 0;
       let windowCount = 0;
+      const soldMap = new Map();
 
       for (const row of rows) {
         const price = Number(row.total_price_rub);
         totalRevenueRub += price;
-        if (row.source === 'window') {
+        const isWindow = row.source === 'window';
+        if (isWindow) {
           windowRevenueRub += price;
           windowCount += 1;
         } else {
           onlineRevenueRub += price;
           onlineCount += 1;
         }
+
+        const parsedItems = JSON.parse(row.items_json || '[]');
+        for (const line of parsedItems) {
+          const key = `${line.kind || 'shawarma'}:${line.itemId}`;
+          const prev = soldMap.get(key) || {
+            itemId: line.itemId,
+            kind: line.kind || 'shawarma',
+            name: line.name,
+            totalQty: 0,
+            onlineQty: 0,
+            windowQty: 0,
+            revenueRub: 0,
+          };
+          const qty = Math.max(1, Number(line.quantity || 1));
+          prev.totalQty += qty;
+          if (isWindow) prev.windowQty += qty;
+          else prev.onlineQty += qty;
+          prev.revenueRub += Number(line.lineTotalRub || 0);
+          soldMap.set(key, prev);
+        }
       }
+
+      const soldByMenuItem = [...soldMap.values()].sort((a, b) => b.totalQty - a.totalQty);
+      const recentMovements = await sql.all(
+        `SELECT m.*, i.name AS ingredient_name
+         FROM inventory_movements m
+         LEFT JOIN ingredients i ON i.id = m.ingredient_id
+         WHERE m.shift_date >= ? AND m.shift_date <= ? AND m.movement_type IN ('write_off', 'restock', 'shift_open')
+         ORDER BY m.id DESC
+         LIMIT 30`,
+        [targetDate, endDate],
+      );
 
       const ordersCount = onlineCount + windowCount;
       const averageCheckRub = ordersCount > 0 ? Math.round(totalRevenueRub / ordersCount) : 0;
 
+      const discrepancies = ingredients.filter(
+        (i) => i.discrepancyGrams !== null && i.discrepancyGrams !== 0,
+      );
+      const summaryLines = [
+        `Любо-Шаурма • Отчёт за смену ${targetDate}${endDate !== targetDate ? ` – ${endDate}` : ''}`,
+        `Выручка: ${totalRevenueRub} ₽ (заказов: ${ordersCount}, ср. чек: ${averageCheckRub} ₽)`,
+        `Онлайн: ${onlineRevenueRub} ₽ (${onlineCount} зак.) · Окно: ${windowRevenueRub} ₽ (${windowCount} зак.)`,
+        '',
+        'Продано по позициям:',
+        ...(soldByMenuItem.length > 0
+          ? soldByMenuItem.map(
+              (s) => `• ${s.name}: ${s.totalQty} шт (онлайн ${s.onlineQty} / окно ${s.windowQty}) — ${s.revenueRub} ₽`,
+            )
+          : ['• Продаж нет']),
+        '',
+        'Расхождения на закрытии:',
+        ...(discrepancies.length > 0
+          ? discrepancies.map(
+              (d) =>
+                `• ${d.name}: ${d.discrepancyGrams > 0 ? `+${d.discrepancyGrams}` : d.discrepancyGrams} г (план ${d.expectedGrams} г / факт ${d.actualClosingGrams} г)`,
+            )
+          : ['• Без расхождений / сверка не заполнялась']),
+      ];
+
       return {
         shiftDate: targetDate,
         endDate,
+        cookCanEditStock: settings.cookCanEditStock,
         ingredients,
+        soldByMenuItem,
+        recentMovements: recentMovements.map((m) => ({
+          id: Number(m.id),
+          ingredientId: m.ingredient_id,
+          ingredientName: m.ingredient_name || m.ingredient_id,
+          movementType: m.movement_type,
+          gramsDelta: Number(m.grams_delta),
+          note: m.note || '',
+          createdAt: m.created_at,
+        })),
+        summaryText: summaryLines.join('\n'),
         revenue: {
           totalRevenueRub,
           onlineRevenueRub,

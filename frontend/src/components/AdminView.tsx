@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Boxes, ClipboardList, FlaskConical, Users, Utensils } from 'lucide-react';
+import { Boxes, ClipboardCheck, ClipboardList, FlaskConical, Users, Utensils } from 'lucide-react';
 import { AdminInventoryTab } from './admin/AdminInventoryTab';
 import { AdminMenuRecipesTab } from './admin/AdminMenuRecipesTab';
 import { AdminOrdersTab } from './admin/AdminOrdersTab';
+import { AdminReconciliationTab } from './admin/AdminReconciliationTab';
 import { AdminStaffTab } from './admin/AdminStaffTab';
 
-type AdminTabId = 'orders' | 'inventory' | 'menu' | 'staff';
+type AdminTabId = 'orders' | 'inventory' | 'reconcile' | 'menu' | 'staff';
 
 interface AdminViewProps {
   refreshKey: number;
@@ -15,8 +16,9 @@ interface AdminViewProps {
 
 const ADMIN_TABS: Array<{ id: AdminTabId; label: string; icon: typeof ClipboardList }> = [
   { id: 'orders', label: 'Заказы', icon: ClipboardList },
-  { id: 'inventory', label: 'Склад и отчёт', icon: Boxes },
-  { id: 'menu', label: 'Меню и техкарты', icon: Utensils },
+  { id: 'inventory', label: 'Склад и Смена', icon: Boxes },
+  { id: 'reconcile', label: 'Итоги и Сверка', icon: ClipboardCheck },
+  { id: 'menu', label: 'Техкарты и Допы', icon: Utensils },
   { id: 'staff', label: 'Персонал', icon: Users },
 ];
 
@@ -34,7 +36,7 @@ export function AdminView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h1 className="font-display text-[19px] font-black text-[#F7F2EA]">Админ-панель</h1>
-            <p className="text-[12px] text-[#9B9184]">Управление точкой, складом, рецептами и доступами</p>
+            <p className="text-[12px] text-[#9B9184]">Управление точкой, складом, техкартами и сверкой смены</p>
           </div>
 
           <button
@@ -79,7 +81,10 @@ export function AdminView({
       </div>
 
       {activeTab === 'orders' ? <AdminOrdersTab refreshKey={refreshKey} /> : null}
-      {activeTab === 'inventory' ? <AdminInventoryTab refreshKey={refreshKey} /> : null}
+      {activeTab === 'inventory' ? (
+        <AdminInventoryTab refreshKey={refreshKey} onCatalogChanged={onCatalogChanged} />
+      ) : null}
+      {activeTab === 'reconcile' ? <AdminReconciliationTab refreshKey={refreshKey} /> : null}
       {activeTab === 'menu' ? (
         <AdminMenuRecipesTab refreshKey={refreshKey} onCatalogChanged={onCatalogChanged} />
       ) : null}

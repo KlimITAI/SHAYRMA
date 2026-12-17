@@ -1,9 +1,58 @@
 import { Router } from 'express';
+import { toGramsFromInput } from '../config/units.mjs';
 import { requireRole } from '../middleware/auth.mjs';
+
+export const SAUCE_APPLICATION_RULE =
+  'Правило нанесения соуса: 30 г на основу лаваша + 30 г на овощи двумя полосами из дозатора.';
 
 export function createKitchenRoutes({ db, hub, orderService }) {
   const router = Router();
   router.use(requireRole('cook', 'admin'));
+
+  router.get('/stock', async (_req, res) => {
+    const summary = await db.getKitchenStockSummary();
+    res.json(summary);
+  });
+
+  router.get('/recipes', async (_req, res) => {
+    const recipes = await db.listRecipes();
+    const ingredients = await db.listIngredients();
+    res.json({
+      ...recipes,
+      ingredients,
+      sauceRule: SAUCE_APPLICATION_RULE,
+    });
+  });
+
+  router.post('/stock/restock', async (req, res) => {
+    const settings = await db.getShopSettings();
+    if (req.authUser.role !== 'admin' && !settings.cookCanEditStock) {
+      return res.status(403).json({ error: 'Ввод остатков и прихода поваром отключён администратором' });
+    }
+    const { ingredientId, amount, unit = 'g', mode = 'add', note = '' } = req.body || {};
+    const ingredients = await db.listIngredients();
+    const targetIng = ingredients.find((i) => i.id === ingredientId);
+    if (!targetIng) {
+      return res.status(400).json({ error: 'Укажите корректный ингредиент' });
+    }
+    const gramsDelta = toGramsFromInput({
+      amount,
+      unit,
+      pieceWeightGrams: targetIng.pieceWeightGrams,
+    });
+    if (gramsDelta === null) {
+      return res.status(400).json({ error: 'Укажите корректное количество' });
+    }
+    const ingredient = await db.recordIngredientRestock({
+      ingredientId,
+      gramsDelta,
+      mode: mode === 'set_morning' ? 'set_morning' : 'add',
+      note,
+      actorUserId: req.authUser.id,
+    });
+    hub.broadcastToStaff('inventory:updated', { ingredientId });
+    return res.json({ ingredient });
+  });
 
   router.get('/orders', async (req, res) => {
     const status = req.query.status || 'active';

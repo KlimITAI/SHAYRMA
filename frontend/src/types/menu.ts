@@ -100,6 +100,7 @@ export interface ShopSettings {
   closeHour: number;
   cutoffMinutes: number;
   timezone: string;
+  cookCanEditStock?: boolean;
   spotAddressShort: string;
   spotPickupHint: string;
 }
@@ -155,11 +156,52 @@ export interface IngredientStock {
   id: string;
   name: string;
   unit: string;
+  pieceWeightGrams: number;
   morningGrams: number;
   addedTodayGrams: number;
   deductedTodayGrams: number;
+  manualDeductedTodayGrams: number;
   currentGrams: number;
+  expectedGrams: number;
+  warningGrams: number;
+  targetGrams: number;
+  actualClosingGrams: number | null;
+  discrepancyGrams: number | null;
   shiftDate: string;
+}
+
+export interface KitchenRecipesResponse {
+  menuRecipes: MenuRecipeRow[];
+  addonRecipes: AddonRecipeRow[];
+  ingredients: IngredientStock[];
+  sauceRule: string;
+}
+
+export interface KitchenStockSummary {
+  ingredients: IngredientStock[];
+  lowItems: IngredientStock[];
+  criticalItems: IngredientStock[];
+  cookCanEditStock: boolean;
+}
+
+export interface SoldMenuItemRow {
+  itemId: string;
+  kind: 'shawarma' | 'drink';
+  name: string;
+  totalQty: number;
+  onlineQty: number;
+  windowQty: number;
+  revenueRub: number;
+}
+
+export interface InventoryMovementRow {
+  id: number;
+  ingredientId: string;
+  ingredientName: string;
+  movementType: string;
+  gramsDelta: number;
+  note: string;
+  createdAt: string;
 }
 
 export interface MenuRecipeRow {
@@ -180,7 +222,11 @@ export interface AddonRecipeRow {
 export interface EveningReport {
   shiftDate: string;
   endDate: string;
+  cookCanEditStock: boolean;
   ingredients: IngredientStock[];
+  soldByMenuItem: SoldMenuItemRow[];
+  recentMovements: InventoryMovementRow[];
+  summaryText: string;
   revenue: {
     totalRevenueRub: number;
     onlineRevenueRub: number;

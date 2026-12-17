@@ -139,22 +139,22 @@ export const SEED_DRINKS = [
 ];
 
 export const SEED_INGREDIENTS = [
-  { id: 'chicken', name: 'Курица-гриль', morningGrams: 10000 },
-  { id: 'lavash', name: 'Лаваш', morningGrams: 5000 },
-  { id: 'veg-mix', name: 'Овощная смесь (капуста, морковь, зелень)', morningGrams: 5000 },
-  { id: 'tomato', name: 'Помидоры', morningGrams: 3000 },
-  { id: 'cucumber-fresh', name: 'Огурцы свежие', morningGrams: 2000 },
-  { id: 'cucumber-pickled', name: 'Огурцы солёные', morningGrams: 2000 },
-  { id: 'pickled-onion', name: 'Маринованный лук', morningGrams: 1500 },
-  { id: 'korean-carrot', name: 'Корейская морковь', morningGrams: 2000 },
-  { id: 'pineapple', name: 'Ананас', morningGrams: 1500 },
-  { id: 'cheese', name: 'Сыр', morningGrams: 2000 },
-  { id: 'sauce-signature', name: 'Фирменный соус', morningGrams: 3000 },
-  { id: 'sauce-cheese', name: 'Сливочно-сырный соус', morningGrams: 1500 },
-  { id: 'sauce-spicy', name: 'Острый Казачий соус', morningGrams: 1500 },
-  { id: 'croutons', name: 'Сухарики', morningGrams: 1000 },
-  { id: 'fries', name: 'Картофель фри', morningGrams: 3000 },
-  { id: 'jalapeno', name: 'Халапеньо', morningGrams: 1000 },
+  { id: 'chicken', name: 'Курица-гриль', unit: 'g', pieceWeightGrams: 0, morningGrams: 10000, warningGrams: 2000, targetGrams: 10000 },
+  { id: 'lavash', name: 'Лаваш', unit: 'pcs', pieceWeightGrams: 90, morningGrams: 5000, warningGrams: 900, targetGrams: 5000 },
+  { id: 'veg-mix', name: 'Овощная смесь (капуста, морковь, зелень)', unit: 'g', pieceWeightGrams: 0, morningGrams: 5000, warningGrams: 1000, targetGrams: 5000 },
+  { id: 'tomato', name: 'Помидоры', unit: 'g', pieceWeightGrams: 0, morningGrams: 3000, warningGrams: 600, targetGrams: 3000 },
+  { id: 'cucumber-fresh', name: 'Огурцы свежие', unit: 'g', pieceWeightGrams: 0, morningGrams: 2000, warningGrams: 400, targetGrams: 2000 },
+  { id: 'cucumber-pickled', name: 'Огурцы солёные', unit: 'g', pieceWeightGrams: 0, morningGrams: 2000, warningGrams: 400, targetGrams: 2000 },
+  { id: 'pickled-onion', name: 'Маринованный лук', unit: 'g', pieceWeightGrams: 0, morningGrams: 1500, warningGrams: 300, targetGrams: 1500 },
+  { id: 'korean-carrot', name: 'Корейская морковь', unit: 'g', pieceWeightGrams: 0, morningGrams: 2000, warningGrams: 400, targetGrams: 2000 },
+  { id: 'pineapple', name: 'Ананас', unit: 'g', pieceWeightGrams: 0, morningGrams: 1500, warningGrams: 350, targetGrams: 1500 },
+  { id: 'cheese', name: 'Сыр', unit: 'g', pieceWeightGrams: 0, morningGrams: 2000, warningGrams: 400, targetGrams: 2000 },
+  { id: 'sauce-signature', name: 'Фирменный соус', unit: 'g', pieceWeightGrams: 0, morningGrams: 3000, warningGrams: 600, targetGrams: 3000 },
+  { id: 'sauce-cheese', name: 'Сливочно-сырный соус', unit: 'g', pieceWeightGrams: 0, morningGrams: 1500, warningGrams: 350, targetGrams: 1500 },
+  { id: 'sauce-spicy', name: 'Острый Казачий соус', unit: 'g', pieceWeightGrams: 0, morningGrams: 1500, warningGrams: 350, targetGrams: 1500 },
+  { id: 'croutons', name: 'Сухарики', unit: 'g', pieceWeightGrams: 0, morningGrams: 1000, warningGrams: 250, targetGrams: 1000 },
+  { id: 'fries', name: 'Картофель фри', unit: 'g', pieceWeightGrams: 0, morningGrams: 3000, warningGrams: 600, targetGrams: 3000 },
+  { id: 'jalapeno', name: 'Халапеньо', unit: 'g', pieceWeightGrams: 0, morningGrams: 1000, warningGrams: 250, targetGrams: 1000 },
 ];
 
 export const SEED_MENU_RECIPES = [

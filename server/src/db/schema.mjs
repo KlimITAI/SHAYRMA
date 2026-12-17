@@ -58,10 +58,15 @@ export function buildSchemaStatements(dialect) {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       unit TEXT NOT NULL DEFAULT 'g',
+      piece_weight_grams INTEGER NOT NULL DEFAULT 0,
       morning_grams INTEGER NOT NULL DEFAULT 0,
       added_today_grams INTEGER NOT NULL DEFAULT 0,
       deducted_today_grams INTEGER NOT NULL DEFAULT 0,
+      manual_deducted_grams INTEGER NOT NULL DEFAULT 0,
       current_grams INTEGER NOT NULL DEFAULT 0,
+      warning_grams INTEGER NOT NULL DEFAULT 500,
+      target_grams INTEGER NOT NULL DEFAULT 3000,
+      actual_closing_grams INTEGER,
       shift_date TEXT NOT NULL
     )`,
     `CREATE TABLE IF NOT EXISTS menu_item_recipes (
@@ -119,4 +124,37 @@ export function buildSchemaStatements(dialect) {
     `CREATE INDEX IF NOT EXISTS idx_orders_platform_user ON orders (platform, platform_user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_movements_shift ON inventory_movements (shift_date, ingredient_id)`,
   ];
+}
+
+const INGREDIENT_MIGRATION_COLUMNS = [
+  ['piece_weight_grams', 'INTEGER NOT NULL DEFAULT 0'],
+  ['manual_deducted_grams', 'INTEGER NOT NULL DEFAULT 0'],
+  ['warning_grams', 'INTEGER NOT NULL DEFAULT 500'],
+  ['target_grams', 'INTEGER NOT NULL DEFAULT 3000'],
+  ['actual_closing_grams', 'INTEGER'],
+];
+
+/**
+ * Safely adds newer inventory columns to existing SQLite / PostgreSQL databases without data loss.
+ */
+export async function ensureSchemaMigrations(sql) {
+  if (sql.dialect === 'postgres') {
+    for (const [col, def] of INGREDIENT_MIGRATION_COLUMNS) {
+      await sql.exec(`ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS ${col} ${def}`);
+    }
+  } else {
+    const existingCols = await sql.all(`PRAGMA table_info(ingredients)`);
+    const colNames = new Set(existingCols.map((c) => c.name));
+    for (const [col, def] of INGREDIENT_MIGRATION_COLUMNS) {
+      if (!colNames.has(col)) {
+        await sql.exec(`ALTER TABLE ingredients ADD COLUMN ${col} ${def}`);
+      }
+    }
+  }
+
+  await sql.run(
+    `UPDATE ingredients
+     SET unit = 'pcs', piece_weight_grams = 90
+     WHERE id = 'lavash' AND piece_weight_grams = 0`,
+  );
 }
