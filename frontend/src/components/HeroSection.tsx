@@ -1,5 +1,6 @@
 import { ArrowDown, Clock, Flame } from 'lucide-react';
 import { HERO_IMAGE } from '../data/menu';
+import { HeroLivingScene } from './hero/HeroLivingScene';
 
 interface HeroSectionProps {
   onOrderClick: () => void;
@@ -10,25 +11,14 @@ export function HeroSection({ onOrderClick }: HeroSectionProps) {
     <section className="px-4 pt-2.5" aria-label="Главный баннер">
       <div className="relative overflow-hidden rounded-2xl bg-[#1C1A18]">
         <div className="relative h-[214px] w-full">
-          <img
-            src={HERO_IMAGE}
-            alt="Фирменная шаурма с гриля Любо-Шаурма"
-            width={1024}
-            height={768}
-            className="h-full w-full object-cover object-center"
-          />
-          <div
-            className="absolute inset-0 bg-gradient-to-t from-[#121110] via-[#121110]/65 to-[#121110]/15"
-            aria-hidden="true"
-          />
-          <div
-            className="absolute inset-0 bg-gradient-to-r from-[#121110]/85 via-[#121110]/35 to-transparent"
-            aria-hidden="true"
+          <HeroLivingScene
+            imageSrc={HERO_IMAGE}
+            imageAlt="Фирменная шаурма с гриля Любо-Шаурма"
           />
 
-          <div className="absolute inset-0 flex flex-col justify-between p-3.5">
+          <div className="relative z-10 flex h-full flex-col justify-between p-3.5">
             <div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#121110]/75 px-2.5 py-1 text-[11px] font-semibold text-[#E5A93C] backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5A93C]/25 bg-[#121110]/85 px-2.5 py-1 text-[11px] font-semibold text-[#E5A93C]">
                 <Flame className="h-3.5 w-3.5" aria-hidden="true" />
                 7 авторских вкусов
               </span>
