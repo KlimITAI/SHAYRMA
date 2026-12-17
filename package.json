@@ -1,0 +1,14 @@
+{
+  "name": "lyubo-shaurma",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "npm install --include=dev --prefix frontend && npm run build --prefix frontend && npm install --omit=dev --prefix server",
+    "start": "npm start --prefix server",
+    "test": "npm test --prefix bot && npm test --prefix server && npm test --prefix frontend"
+  }
+}

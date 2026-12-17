@@ -86,6 +86,7 @@ export function createNotificationService({ db, config, fetchFn = globalThis.fet
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
+          signal: AbortSignal.timeout(4000),
         },
       );
       const data = await res.json();
@@ -107,6 +108,7 @@ export function createNotificationService({ db, config, fetchFn = globalThis.fet
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(4000),
       });
       const text = await res.text();
       return text ? JSON.parse(text) : null;
@@ -130,41 +132,43 @@ export function createNotificationService({ db, config, fetchFn = globalThis.fet
       if (staff.length === 0) return [];
 
       const text = formatStaffOrderMessage(order);
-      const sentRefs = [];
-
-      for (const member of staff) {
-        if (member.platform === 'telegram' && config.telegramBotToken) {
-          const result = await callTelegram('sendMessage', {
-            chat_id: String(member.platformUserId),
-            text,
-            reply_markup: buildTelegramStaffKeyboard(order),
-          });
-          if (result?.message_id) {
-            sentRefs.push({
-              platform: 'telegram',
-              recipientId: String(member.platformUserId),
-              messageId: result.message_id,
-            });
-          }
-        } else if (member.platform === 'max' && config.maxBotToken) {
-          const result = await callMax(
-            'POST',
-            `/messages?user_id=${encodeURIComponent(String(member.platformUserId))}`,
-            {
+      const deliveries = await Promise.all(
+        staff.map(async (member) => {
+          if (member.platform === 'telegram' && config.telegramBotToken) {
+            const result = await callTelegram('sendMessage', {
+              chat_id: String(member.platformUserId),
               text,
-              attachments: buildMaxStaffAttachments(order),
-            },
-          );
-          const mid = result?.message?.body?.mid || null;
-          if (mid) {
-            sentRefs.push({
-              platform: 'max',
-              recipientId: String(member.platformUserId),
-              messageId: mid,
+              reply_markup: buildTelegramStaffKeyboard(order),
             });
+            if (result?.message_id) {
+              return {
+                platform: 'telegram',
+                recipientId: String(member.platformUserId),
+                messageId: result.message_id,
+              };
+            }
+          } else if (member.platform === 'max' && config.maxBotToken) {
+            const result = await callMax(
+              'POST',
+              `/messages?user_id=${encodeURIComponent(String(member.platformUserId))}`,
+              {
+                text,
+                attachments: buildMaxStaffAttachments(order),
+              },
+            );
+            const mid = result?.message?.body?.mid || null;
+            if (mid) {
+              return {
+                platform: 'max',
+                recipientId: String(member.platformUserId),
+                messageId: mid,
+              };
+            }
           }
-        }
-      }
+          return null;
+        }),
+      );
+      const sentRefs = deliveries.filter(Boolean);
 
       if (sentRefs.length > 0) {
         await db.saveOrderStaffNotifications(order.id, sentRefs);
@@ -177,25 +181,27 @@ export function createNotificationService({ db, config, fetchFn = globalThis.fet
       if (refs.length === 0) return;
 
       const text = formatStaffOrderMessage(order);
-      for (const ref of refs) {
-        if (ref.platform === 'telegram' && config.telegramBotToken) {
-          await callTelegram('editMessageText', {
-            chat_id: String(ref.recipientId),
-            message_id: ref.messageId,
-            text,
-            reply_markup: buildTelegramStaffKeyboard(order),
-          });
-        } else if (ref.platform === 'max' && config.maxBotToken) {
-          await callMax(
-            'PUT',
-            `/messages?message_id=${encodeURIComponent(String(ref.messageId))}`,
-            {
+      await Promise.allSettled(
+        refs.map(async (ref) => {
+          if (ref.platform === 'telegram' && config.telegramBotToken) {
+            await callTelegram('editMessageText', {
+              chat_id: String(ref.recipientId),
+              message_id: ref.messageId,
               text,
-              attachments: buildMaxStaffAttachments(order),
-            },
-          );
-        }
-      }
+              reply_markup: buildTelegramStaffKeyboard(order),
+            });
+          } else if (ref.platform === 'max' && config.maxBotToken) {
+            await callMax(
+              'PUT',
+              `/messages?message_id=${encodeURIComponent(String(ref.messageId))}`,
+              {
+                text,
+                attachments: buildMaxStaffAttachments(order),
+              },
+            );
+          }
+        }),
+      );
     },
 
     async notifyCustomerStatus(order, eventType) {

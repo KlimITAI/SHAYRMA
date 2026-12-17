@@ -5,11 +5,28 @@ function isValidPhone(raw) {
   return digits.length >= 10 && digits.length <= 15;
 }
 
-export function createOrderService({ db, hub, notifications, shopConfig }) {
+export function createOrderService({
+  db,
+  hub,
+  notifications,
+  shopConfig,
+  awaitNotifications = true,
+}) {
   function broadcastOrderUpdate(order, event = 'order:updated') {
     hub.broadcastToStaff(event, { order });
     if (order.source !== 'window' && order.platform && order.platformUserId) {
       hub.sendToUser(order.platform, order.platformUserId, event, { order });
+    }
+  }
+
+  async function dispatchNotifications(taskFn) {
+    const job = Promise.resolve()
+      .then(taskFn)
+      .catch((err) => {
+        console.error('Background notification dispatch failed:', err instanceof Error ? err.message : String(err));
+      });
+    if (awaitNotifications) {
+      await job;
     }
   }
 
@@ -58,10 +75,9 @@ export function createOrderService({ db, hub, notifications, shopConfig }) {
         items,
       });
 
-      await notifications.notifyNewOrderToStaff(order);
-      const refreshed = (await db.getOrderById(order.id)) || order;
-      broadcastOrderUpdate(refreshed, 'order:created');
-      return refreshed;
+      broadcastOrderUpdate(order, 'order:created');
+      await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
+      return (await db.getOrderById(order.id)) || order;
     },
 
     async placeWindowOrder({
@@ -91,10 +107,9 @@ export function createOrderService({ db, hub, notifications, shopConfig }) {
         items,
       });
 
-      await notifications.notifyNewOrderToStaff(order);
-      const refreshed = (await db.getOrderById(order.id)) || order;
-      hub.broadcastToStaff('order:created', { order: refreshed });
-      return refreshed;
+      hub.broadcastToStaff('order:created', { order });
+      await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
+      return (await db.getOrderById(order.id)) || order;
     },
 
     async createFakeTestOrder(actorUser) {
@@ -137,44 +152,59 @@ export function createOrderService({ db, hub, notifications, shopConfig }) {
         ],
       });
 
-      await notifications.notifyNewOrderToStaff(order);
-      const refreshed = (await db.getOrderById(order.id)) || order;
-      broadcastOrderUpdate(refreshed, 'order:created');
-      return refreshed;
+      broadcastOrderUpdate(order, 'order:created');
+      await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
+      return (await db.getOrderById(order.id)) || order;
     },
 
     async acceptOrder(orderId) {
       const order = await db.acceptOrder(orderId);
-      await notifications.notifyCustomerStatus(order, 'preparing');
-      await notifications.syncStaffOrderMessages(order);
       broadcastOrderUpdate(order, 'order:updated');
+      await dispatchNotifications(() =>
+        Promise.allSettled([
+          notifications.notifyCustomerStatus(order, 'preparing'),
+          notifications.syncStaffOrderMessages(order),
+        ]),
+      );
       return order;
     },
 
     async delayOrder(orderId, extraMinutes = 15) {
       const order = await db.delayOrder(orderId, extraMinutes);
-      await notifications.notifyCustomerStatus(order, 'delayed');
-      await notifications.syncStaffOrderMessages(order);
       broadcastOrderUpdate(order, 'order:updated');
+      await dispatchNotifications(() =>
+        Promise.allSettled([
+          notifications.notifyCustomerStatus(order, 'delayed'),
+          notifications.syncStaffOrderMessages(order),
+        ]),
+      );
       return order;
     },
 
     async markOrderReady(orderId) {
       const result = await db.markOrderReady(orderId);
-      await notifications.notifyCustomerStatus(result.order, 'ready');
-      await notifications.syncStaffOrderMessages(result.order);
       broadcastOrderUpdate(result.order, 'order:updated');
       if (result.inventoryDeductedNow) {
         hub.broadcastToStaff('inventory:updated', { orderId: result.order.id });
       }
+      await dispatchNotifications(() =>
+        Promise.allSettled([
+          notifications.notifyCustomerStatus(result.order, 'ready'),
+          notifications.syncStaffOrderMessages(result.order),
+        ]),
+      );
       return result;
     },
 
     async cancelOrder(orderId) {
       const order = await db.cancelOrder(orderId);
-      await notifications.notifyCustomerStatus(order, 'cancelled');
-      await notifications.syncStaffOrderMessages(order);
       broadcastOrderUpdate(order, 'order:updated');
+      await dispatchNotifications(() =>
+        Promise.allSettled([
+          notifications.notifyCustomerStatus(order, 'cancelled'),
+          notifications.syncStaffOrderMessages(order),
+        ]),
+      );
       return order;
     },
   };

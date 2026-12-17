@@ -109,6 +109,7 @@ export function KitchenView({
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
   const [testingOrder, setTestingOrder] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadKitchenContext = useCallback(async () => {
     try {
@@ -150,8 +151,13 @@ export function KitchenView({
 
   const runOrderAction = async (orderId: number, actionFn: () => Promise<void>) => {
     setBusyOrderId(orderId);
+    setActionError(null);
     try {
       await actionFn();
+    } catch (error) {
+      setActionError(
+        error instanceof Error ? error.message : 'Не удалось выполнить действие, проверьте связь с сервером',
+      );
     } finally {
       setBusyOrderId(null);
       setConfirmCancelId(null);
@@ -229,8 +235,13 @@ export function KitchenView({
                 disabled={testingOrder}
                 onClick={async () => {
                   setTestingOrder(true);
+                  setActionError(null);
                   try {
                     await onCreateFakeTestOrder();
+                  } catch (error) {
+                    setActionError(
+                      error instanceof Error ? error.message : 'Не удалось создать тестовый заказ',
+                    );
                   } finally {
                     setTestingOrder(false);
                   }
@@ -305,6 +316,19 @@ export function KitchenView({
         <div className="flex items-center gap-2 rounded-2xl border border-[#E5A93C] bg-[#E5A93C]/18 px-4 py-3 text-[14px] font-bold text-[#F7F2EA] animate-pulse">
           <BellRing className="h-5 w-5 shrink-0 text-[#E5A93C]" aria-hidden="true" />
           <span>{flashBannerText}</span>
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#C8232C]/60 bg-[#C8232C]/15 px-3.5 py-2.5 text-[12.5px] font-semibold text-[#FFB2B6]">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="cursor-pointer rounded-lg px-2 py-0.5 text-[11px] font-bold text-white/80 hover:bg-white/10"
+          >
+            Скрыть
+          </button>
         </div>
       ) : null}
 

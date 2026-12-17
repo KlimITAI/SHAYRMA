@@ -59,7 +59,7 @@ export async function openSqlAdapter(databaseUrl) {
   if (databaseUrl && /^postgres(ql)?:\/\//i.test(databaseUrl)) {
     const pgMod = await import('pg');
     const Pool = pgMod.default?.Pool || pgMod.Pool;
-    const ssl = /sslmode=require|render\.com/i.test(databaseUrl)
+    const ssl = /sslmode=require/i.test(databaseUrl)
       ? { rejectUnauthorized: false }
       : undefined;
     const pool = new Pool({ connectionString: databaseUrl, ssl });

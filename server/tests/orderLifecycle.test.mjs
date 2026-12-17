@@ -153,4 +153,40 @@ describe('Shop hours cutoff, messenger routing, and order lifecycle', () => {
       await db.close();
     }
   });
+
+  it('never blocks kitchen actions on slow messenger notifications when awaitNotifications is false', async () => {
+    const db = await makeTempDb('telegram:9001');
+    const slowFetch = () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, json: async () => ({}), text: async () => '{}' }), 500));
+    const notifications = createNotificationService({
+      db,
+      config: { telegramBotToken: 'tg-token', maxBotToken: '', maxApiBase: 'https://platform-api.max.ru' },
+      fetchFn: slowFetch,
+    });
+    const orderService = createOrderService({
+      db,
+      hub: { broadcastToStaff() {}, sendToUser() {} },
+      notifications,
+      shopConfig: { openHour: 10, closeHour: 21, cutoffMinutes: 20, timezone: 'Asia/Novokuznetsk' },
+      awaitNotifications: false,
+    });
+    try {
+      const startedAt = Date.now();
+      const order = await orderService.placeCustomerOrder({
+        source: 'telegram',
+        platform: 'telegram',
+        platformUserId: '777',
+        customerName: 'Тест',
+        phone: '+79990001122',
+        fulfillment: 'pickup',
+        requestedWaitMinutes: 15,
+        items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+        now: new Date('2026-12-16T08:00:00Z'),
+      });
+      const cancelled = await orderService.cancelOrder(order.id);
+      assert.equal(cancelled.status, 'cancelled');
+      assert.ok(Date.now() - startedAt < 250);
+    } finally {
+      await db.close();
+    }
+  });
 });

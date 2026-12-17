@@ -41,7 +41,13 @@ export async function createServerApp({
   const versionResolver = createVersionResolver({ frontendDistDir, config, fetchFn });
   const hub = createWsHub({ server, db, config });
   const notifications = createNotificationService({ db, config, fetchFn });
-  const orderService = createOrderService({ db, hub, notifications, shopConfig: config.shop });
+  const orderService = createOrderService({
+    db,
+    hub,
+    notifications,
+    shopConfig: config.shop,
+    awaitNotifications: false,
+  });
   const botHandler = createBotUpdateHandler({ db, config, orderService, versionResolver, fetchFn });
 
   const app = express();
