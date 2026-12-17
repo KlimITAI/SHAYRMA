@@ -41,6 +41,11 @@ describe('Telegram & MAX initData verification and HMAC session tokens', () => {
     assert.equal(parsed.platformUserId, '554433');
     assert.equal(parsed.firstName, 'Мария');
 
+    const encodedOnce = encodeURIComponent(raw);
+    const parsedEncoded = verifyMaxInitData(encodedOnce, token);
+    assert.equal(parsedEncoded.platformUserId, '554433');
+    assert.equal(parsedEncoded.firstName, 'Мария');
+
     const stale = buildSignedInitData(token, { id: 554433, first_name: 'Мария' }, 1000);
     assert.throws(() => verifyMaxInitData(stale, token), /expired/i);
   });

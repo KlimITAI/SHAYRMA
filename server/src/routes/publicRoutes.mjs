@@ -49,12 +49,14 @@ export function createPublicRoutes({ db, config, orderService, versionResolver =
       try {
         identity = verifyTelegramInitData(initData, config.telegramBotToken);
       } catch (err) {
+        console.warn(`Auth session failed: platform=telegram reason=${err.message}`);
         return res.status(401).json({ error: err.message });
       }
     } else if (normPlatform === 'max') {
       try {
         identity = verifyMaxInitData(initData, config.maxBotToken);
       } catch (err) {
+        console.warn(`Auth session failed: platform=max reason=${err.message}`);
         return res.status(401).json({ error: err.message });
       }
     } else {

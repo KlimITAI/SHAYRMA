@@ -14,7 +14,18 @@ function verifyWebAppInitData(rawInitData, botToken, maxAgeSeconds = DEFAULT_MAX
     throw new Error('Missing initData payload');
   }
 
-  const params = new URLSearchParams(rawInitData);
+  let params = new URLSearchParams(rawInitData);
+  if (!params.get('hash') && rawInitData.includes('%')) {
+    try {
+      const decodedOnce = decodeURIComponent(rawInitData);
+      const candidate = new URLSearchParams(decodedOnce);
+      if (candidate.get('hash')) {
+        params = candidate;
+      }
+    } catch {
+      // Fall back to original params so normal Missing hash error is raised
+    }
+  }
   const providedHash = params.get('hash');
   if (!providedHash) {
     throw new Error('Missing initData hash');
