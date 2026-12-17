@@ -54,10 +54,10 @@ async function setupMaxBot() {
   }
 
   console.log(`MAX Bot ready: @${me.username || me.user_id} (${me.name}) -> ${appTarget}`);
-  return appTarget;
+  return { appTarget, contactId: me?.user_id || null };
 }
 
-async function pollMaxUpdates(appTarget) {
+async function pollMaxUpdates({ appTarget, contactId }) {
   let marker = null;
   // eslint-disable-next-line no-constant-condition
   while (true) {
@@ -81,7 +81,11 @@ async function pollMaxUpdates(appTarget) {
         const query = target.userId
           ? `user_id=${encodeURIComponent(String(target.userId))}`
           : `chat_id=${encodeURIComponent(String(target.chatId))}`;
-        await maxCall('POST', `/messages?${query}`, buildMaxWelcomePayload(appTarget));
+        await maxCall(
+          'POST',
+          `/messages?${query}`,
+          buildMaxWelcomePayload(appTarget, '', { contactId, fallbackLinkUrl: MINI_APP_URL }),
+        );
       }
     } catch (error) {
       console.error('MAX polling error:', error instanceof Error ? error.message : String(error));
@@ -90,5 +94,5 @@ async function pollMaxUpdates(appTarget) {
   }
 }
 
-const appTarget = await setupMaxBot();
-await pollMaxUpdates(appTarget);
+const maxTarget = await setupMaxBot();
+await pollMaxUpdates(maxTarget);

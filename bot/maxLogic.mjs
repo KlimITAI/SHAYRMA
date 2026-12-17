@@ -1,25 +1,38 @@
 import { MENU_CTA_LABEL, WELCOME_TEXT, appendVersionParam } from './botLogic.mjs';
 
 /**
- * Builds the MAX Bot API message payload with an inline `open_app` Mini App button.
+ * Builds the MAX Bot API message payload with an inline `open_app` Mini App button
+ * plus a direct `link` fallback row when a Mini App HTTPS URL is configured.
  */
-export function buildMaxWelcomePayload(appTarget, versionTag = '') {
+export function buildMaxWelcomePayload(appTarget, versionTag = '', options = {}) {
   const target = appendVersionParam(appTarget, versionTag);
+  const contactId = Number(options?.contactId);
+  const openAppButton = {
+    type: 'open_app',
+    text: MENU_CTA_LABEL,
+    web_app: target,
+    ...(Number.isFinite(contactId) && contactId > 0 ? { contact_id: contactId } : {}),
+  };
+
+  const buttons = [[openAppButton]];
+  const fallbackRaw = String(options?.fallbackLinkUrl || '').trim();
+  if (/^https?:\/\//i.test(fallbackRaw)) {
+    buttons.push([
+      {
+        type: 'link',
+        text: 'Открыть меню по ссылке',
+        url: appendVersionParam(fallbackRaw, versionTag),
+      },
+    ]);
+  }
+
   return {
     text: WELCOME_TEXT,
     attachments: [
       {
         type: 'inline_keyboard',
         payload: {
-          buttons: [
-            [
-              {
-                type: 'open_app',
-                text: MENU_CTA_LABEL,
-                web_app: target,
-              },
-            ],
-          ],
+          buttons,
         },
       },
     ],

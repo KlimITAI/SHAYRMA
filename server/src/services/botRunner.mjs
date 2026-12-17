@@ -105,6 +105,7 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
       try {
         const me = await maxCall('GET', '/me');
         const appTarget = config.maxBotUsername || me?.username || config.miniAppUrl;
+        const maxTarget = { appTarget, contactId: me?.user_id || null };
 
         if (config.botMode === 'webhook' && config.publicUrl) {
           await maxCall('POST', '/subscriptions', {
@@ -130,7 +131,7 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
               marker = res.marker;
             }
             for (const update of res?.updates || []) {
-              await botHandler.handleMaxUpdate(update, appTarget);
+              await botHandler.handleMaxUpdate(update, maxTarget);
             }
           } catch (pollErr) {
             if (!stopped) {

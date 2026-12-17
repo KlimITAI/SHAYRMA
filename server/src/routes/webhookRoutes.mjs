@@ -118,7 +118,7 @@ export function createBotUpdateHandler({
       }
     },
 
-    async handleMaxUpdate(update, appTarget) {
+    async handleMaxUpdate(update, maxTarget) {
       if (!update || typeof update !== 'object') return;
       if (update.update_type === 'message_callback') {
         const cb = update.callback;
@@ -146,10 +146,18 @@ export function createBotUpdateHandler({
         ? `user_id=${encodeURIComponent(String(target.userId))}`
         : `chat_id=${encodeURIComponent(String(target.chatId))}`;
       const versionTag = await getCurrentVersionTag();
+      const appTarget =
+        typeof maxTarget === 'string'
+          ? maxTarget
+          : maxTarget?.appTarget || config.maxBotUsername || config.miniAppUrl;
+      const contactId = typeof maxTarget === 'object' ? maxTarget?.contactId : null;
       const openAppRes = await sendMax(
         'POST',
         `/messages?${query}`,
-        buildMaxWelcomePayload(appTarget || config.maxBotUsername || config.miniAppUrl, versionTag),
+        buildMaxWelcomePayload(appTarget, versionTag, {
+          contactId,
+          fallbackLinkUrl: config.miniAppUrl,
+        }),
       );
       console.log(
         `MAX update=${update.update_type} user=${userObj?.user_id || target.chatId} open_app_status=${openAppRes.status}`,
