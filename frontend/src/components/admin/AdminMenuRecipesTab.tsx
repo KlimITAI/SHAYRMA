@@ -44,6 +44,7 @@ export function AdminMenuRecipesTab({
     Array<{ ingredientId: string; grams: number; exclusionLabel: string }>
   >([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusIsError, setStatusIsError] = useState(false);
 
   const loadAll = useCallback(async () => {
     try {
@@ -55,6 +56,7 @@ export function AdminMenuRecipesTab({
       setMenuRecipes(data.menuRecipes);
       setAddonRecipes(data.addonRecipes);
     } catch (err) {
+      setStatusIsError(true);
       setStatusMsg(err instanceof Error ? err.message : 'Не удалось загрузить техкарты и меню');
     }
   }, []);
@@ -91,58 +93,72 @@ export function AdminMenuRecipesTab({
   const handleSaveDish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingDish) return;
+    setStatusIsError(false);
+    setStatusMsg(null);
     const removableIngredients = editingDish.removablesText
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
 
-    await apiClient.saveMenuItem({
-      id: editingDish.id,
-      name: editingDish.name,
-      category: editingDish.category,
-      weightGrams: Number(editingDish.weightGrams),
-      priceRub: Number(editingDish.priceRub),
-      description: editingDish.description,
-      removableIngredients,
-      isHit: editingDish.isHit,
-      isSpicy: editingDish.isSpicy,
-      isHearty: editingDish.isHearty,
-      imageKey: editingDish.imageKey,
-    });
-    setEditingDish(null);
-    setStatusMsg('Меню сохранено');
-    await loadAll();
-    await onCatalogChanged();
+    try {
+      await apiClient.saveMenuItem({
+        id: editingDish.id,
+        name: editingDish.name,
+        category: editingDish.category,
+        weightGrams: Number(editingDish.weightGrams),
+        priceRub: Number(editingDish.priceRub),
+        description: editingDish.description,
+        removableIngredients,
+        isHit: editingDish.isHit,
+        isSpicy: editingDish.isSpicy,
+        isHearty: editingDish.isHearty,
+        imageKey: editingDish.imageKey,
+      });
+      setEditingDish(null);
+      setStatusMsg('Меню сохранено');
+      await loadAll();
+      await onCatalogChanged();
+    } catch (err) {
+      setStatusIsError(true);
+      setStatusMsg(err instanceof Error ? err.message : 'Ошибка сохранения блюда');
+    }
   };
 
   const handleSaveRecipe = async () => {
     const [kind, id] = recipeTarget.split(':');
-    if (kind === 'menu') {
-      const res = await apiClient.saveMenuRecipe(
-        id,
-        recipeDraft.map((r) => ({
-          ingredientId: r.ingredientId,
-          grams: Number(r.grams),
-          exclusionLabel: r.exclusionLabel.trim() || null,
-        })),
-      );
-      setStatusMsg(
-        res.item
-          ? `Техкарта сохранена — вес «${res.item.name}» пересчитан: ${res.item.weightGrams} г (обновлено на витрине)`
-          : 'Техкарта обновлена',
-      );
-    } else if (kind === 'addon') {
-      await apiClient.saveAddonRecipe(
-        id,
-        recipeDraft.map((r) => ({
-          ingredientId: r.ingredientId,
-          grams: Number(r.grams),
-        })),
-      );
-      setStatusMsg('Техкарта добавки обновлена');
+    setStatusIsError(false);
+    setStatusMsg(null);
+    try {
+      if (kind === 'menu') {
+        const res = await apiClient.saveMenuRecipe(
+          id,
+          recipeDraft.map((r) => ({
+            ingredientId: r.ingredientId,
+            grams: Number(r.grams),
+            exclusionLabel: r.exclusionLabel.trim() || null,
+          })),
+        );
+        setStatusMsg(
+          res.item
+            ? `Техкарта сохранена — вес «${res.item.name}» пересчитан: ${res.item.weightGrams} г (обновлено на витрине)`
+            : 'Техкарта обновлена',
+        );
+      } else if (kind === 'addon') {
+        await apiClient.saveAddonRecipe(
+          id,
+          recipeDraft.map((r) => ({
+            ingredientId: r.ingredientId,
+            grams: Number(r.grams),
+          })),
+        );
+        setStatusMsg('Техкарта добавки обновлена');
+      }
+      await loadAll();
+      await onCatalogChanged();
+    } catch (err) {
+      setStatusIsError(true);
+      setStatusMsg(err instanceof Error ? err.message : 'Ошибка сохранения техкарты');
     }
-    await loadAll();
-    await onCatalogChanged();
   };
 
   const draftTotalGrams = recipeDraft.reduce((sum, r) => sum + Math.max(0, Math.round(Number(r.grams) || 0)), 0);
@@ -150,7 +166,13 @@ export function AdminMenuRecipesTab({
   return (
     <div className="space-y-4">
       {statusMsg ? (
-        <div className="rounded-xl bg-emerald-500/15 px-3.5 py-2 text-[13px] font-bold text-emerald-300">
+        <div
+          className={
+            statusIsError
+              ? 'rounded-xl bg-[#C8232C]/20 px-3.5 py-2 text-[13px] font-bold text-[#FFB2B6]'
+              : 'rounded-xl bg-emerald-500/15 px-3.5 py-2 text-[13px] font-bold text-emerald-300'
+          }
+        >
           {statusMsg}
         </div>
       ) : null}

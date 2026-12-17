@@ -90,11 +90,18 @@ export function createWsHub({ server, db, config, heartbeatMs = 25000 }) {
     },
 
     sendToUser(platform, platformUserId, event, payload) {
-      const targetKey = `${String(platform).toLowerCase()}:${String(platformUserId)}`;
+      const normPlatform = String(platform || '').toLowerCase();
+      const targetId = String(platformUserId || '').trim();
+      if (!targetId) return;
+
       for (const client of clients) {
-        if (!client.user) continue;
-        const key = `${client.user.platform}:${client.user.platformUserId}`;
-        if (key === targetKey) {
+        const u = client.user;
+        if (!u) continue;
+        const directMatch = u.platform === normPlatform && String(u.platformUserId) === targetId;
+        const linkedMatch =
+          (normPlatform === 'telegram' && u.linkedTelegramId && String(u.linkedTelegramId) === targetId) ||
+          (normPlatform === 'max' && u.linkedMaxId && String(u.linkedMaxId) === targetId);
+        if (directMatch || linkedMatch) {
           safeSend(client.ws, event, payload);
         }
       }

@@ -508,6 +508,12 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
       const seen = new Set();
       for (const u of dbUsers) {
         seen.add(`${u.platform}:${u.platformUserId}`);
+        if (u.linkedTelegramId) {
+          seen.add(`telegram:${u.linkedTelegramId}`);
+        }
+        if (u.linkedMaxId) {
+          seen.add(`max:${u.linkedMaxId}`);
+        }
         if (u.username) {
           seen.add(`${u.platform}:@${u.username.toLowerCase()}`);
         }
@@ -665,14 +671,18 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
         [normPlatform, normId],
       );
       if (isSuperAdminId(adminIds, normPlatform, normId, existing?.username || '')) {
-        throw new Error('Cannot revoke access of a superadmin configured in ADMIN_IDS');
+        const err = new Error('Cannot revoke access of a superadmin configured in ADMIN_IDS');
+        err.statusCode = 403;
+        throw err;
       }
       if (
         actorUser &&
         actorUser.platform === normPlatform &&
         String(actorUser.platformUserId) === normId
       ) {
-        throw new Error('Нельзя удалить собственный активный доступ администратора');
+        const err = new Error('Нельзя удалить собственный активный доступ администратора');
+        err.statusCode = 400;
+        throw err;
       }
       await sql.run(
         `UPDATE users SET role = 'guest', linked_telegram_id = '', linked_max_id = '', updated_at = ? WHERE platform = ? AND platform_user_id = ?`,
@@ -1187,7 +1197,8 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
           ? idempotencyKey.trim().slice(0, 128)
           : null;
 
-      return sql.transaction(async (tx) => {
+      try {
+      return await sql.transaction(async (tx) => {
         if (cleanIdempotencyKey) {
           const existing = await tx.get(`SELECT * FROM orders WHERE idempotency_key = ?`, [
             cleanIdempotencyKey,
@@ -1260,11 +1271,16 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
 
         for (const line of items) {
           const qty = Math.max(1, Math.floor(Number(line.quantity || 1)));
+          const badOrderErr = (msg) => {
+            const err = new Error(msg);
+            err.statusCode = 400;
+            return err;
+          };
           if (line.kind === 'drink') {
             const drink = drinkById.get(line.itemId);
-            if (!drink) throw new Error(`Напиток не найден: ${line.itemId}`);
+            if (!drink) throw badOrderErr(`Напиток не найден: ${line.itemId}`);
             if (!allowStopped && drink.in_stop_list) {
-              throw new Error(`Позиция «${drink.name}» временно на стопе`);
+              throw badOrderErr(`Позиция «${drink.name}» временно на стопе`);
             }
             const unitPriceRub = Math.round(Number(drink.price_rub));
             const lineTotal = unitPriceRub * qty;
@@ -1287,18 +1303,18 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
           }
 
           const dish = menuById.get(line.itemId);
-          if (!dish) throw new Error(`Блюдо не найдено: ${line.itemId}`);
+          if (!dish) throw badOrderErr(`Блюдо не найдено: ${line.itemId}`);
           if (!allowStopped && dish.in_stop_list) {
-            throw new Error(`Блюдо «${dish.name}» временно на стопе`);
+            throw badOrderErr(`Блюдо «${dish.name}» временно на стопе`);
           }
 
           const addonRows = [];
           const addonRecipeSnapshots = [];
           for (const addonId of line.addonIds || []) {
             const addon = addonById.get(addonId);
-            if (!addon) throw new Error(`Добавка не найдена: ${addonId}`);
+            if (!addon) throw badOrderErr(`Добавка не найдена: ${addonId}`);
             if (!allowStopped && addon.in_stop_list) {
-              throw new Error(`Добавка «${addon.name}» временно на стопе`);
+              throw badOrderErr(`Добавка «${addon.name}» временно на стопе`);
             }
             const displayName =
               dish.id === 'lyubo-kazachya' && addon.id === 'double-meat'
@@ -1400,6 +1416,26 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
         mapped.deduplicated = false;
         return mapped;
       });
+      } catch (err) {
+        const errCode = String(err?.code || '');
+        const errMsg = String(err?.message || '');
+        if (
+          cleanIdempotencyKey &&
+          (errCode === 'SQLITE_CONSTRAINT_UNIQUE' ||
+            errCode === '23505' ||
+            /UNIQUE constraint failed.*idempotency_key|duplicate key/i.test(errMsg))
+        ) {
+          const existing = await sql.get(`SELECT * FROM orders WHERE idempotency_key = ?`, [
+            cleanIdempotencyKey,
+          ]);
+          if (existing) {
+            const mapped = mapOrderRow(existing);
+            mapped.deduplicated = true;
+            return mapped;
+          }
+        }
+        throw err;
+      }
     },
 
     async getOrderById(orderId) {
@@ -1499,7 +1535,11 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
     async acceptOrder(orderId) {
       return sql.transaction(async (tx) => {
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]);
-        if (!row) throw new Error('Order not found');
+        if (!row) {
+          const err = new Error('Заказ не найден');
+          err.statusCode = 404;
+          throw err;
+        }
         if (row.status === 'cancelled' || row.status === 'ready') {
           return mapOrderRow(row);
         }
@@ -1518,7 +1558,11 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
     async delayOrder(orderId, extraMinutes = 15) {
       return sql.transaction(async (tx) => {
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]);
-        if (!row) throw new Error('Order not found');
+        if (!row) {
+          const err = new Error('Заказ не найден');
+          err.statusCode = 404;
+          throw err;
+        }
         if (row.status === 'cancelled' || row.status === 'ready') {
           return mapOrderRow(row);
         }
@@ -1536,7 +1580,11 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
     async markOrderReady(orderId, { paymentMethod = null } = {}) {
       const txResult = await sql.transaction(async (tx) => {
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]);
-        if (!row) throw new Error('Order not found');
+        if (!row) {
+          const err = new Error('Заказ не найден');
+          err.statusCode = 404;
+          throw err;
+        }
         if (row.status === 'cancelled') {
           return {
             order: mapOrderRow(row),
@@ -1720,7 +1768,11 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
     async cancelOrder(orderId, { stockAction = null, actorUserId = null } = {}) {
       const txResult = await sql.transaction(async (tx) => {
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]);
-        if (!row) throw new Error('Order not found');
+        if (!row) {
+          const err = new Error('Заказ не найден');
+          err.statusCode = 404;
+          throw err;
+        }
         if (row.status === 'cancelled') {
           return { order: mapOrderRow(row), journalMoves: [] };
         }

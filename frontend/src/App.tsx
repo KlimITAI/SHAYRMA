@@ -112,10 +112,13 @@ function AppShell({
   const pendingOrderSoundRef = useRef(false);
   const flashTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
+  const kitchenInitializedRef = useRef(false);
   const audioEnabledRef = useRef(audioEnabled);
   audioEnabledRef.current = audioEnabled;
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
+  const backendOnlineRef = useRef(backendOnline);
+  backendOnlineRef.current = backendOnline;
 
   const notifyIncomingOnlineOrder = useCallback((order: BackendOrder) => {
     if (order.source === 'window' || playedOrderIdsRef.current.has(order.id)) {
@@ -194,14 +197,37 @@ function AppShell({
     }
   }, []);
 
-  const refreshKitchenOrders = useCallback(async () => {
-    try {
-      const res = await apiClient.getKitchenOrders('active');
-      setKitchenOrders(res.orders);
-    } catch {
-      // Ignore if not staff
-    }
-  }, []);
+  const refreshKitchenOrders = useCallback(
+    async ({ alertUnseenOnline = false }: { alertUnseenOnline?: boolean } = {}) => {
+      try {
+        const res = await apiClient.getKitchenOrders('active');
+        setKitchenOrders(res.orders);
+        if (!kitchenInitializedRef.current) {
+          kitchenInitializedRef.current = true;
+          for (const ord of res.orders) {
+            if (ord.status !== 'pending' || ord.source === 'window') {
+              playedOrderIdsRef.current.add(ord.id);
+            }
+          }
+          return;
+        }
+        if (alertUnseenOnline) {
+          for (const ord of res.orders) {
+            if (
+              ord.status === 'pending' &&
+              ord.source !== 'window' &&
+              !playedOrderIdsRef.current.has(ord.id)
+            ) {
+              notifyIncomingOnlineOrder(ord);
+            }
+          }
+        }
+      } catch {
+        // Ignore if not staff
+      }
+    },
+    [notifyIncomingOnlineOrder],
+  );
 
   const runVersionCheck = useCallback(async () => {
     const apiBase = resolveApiBaseUrl();
@@ -236,17 +262,29 @@ function AppShell({
         if (!active || reloading) return;
 
         const needsSession = !getStoredSessionToken() || detected !== 'web';
-        const [boot, initialAuthRes] = await Promise.all([
-          refreshBootstrap(),
-          needsSession ? apiClient.authenticatePlatform(getPlatformAuthPayload()) : Promise.resolve(null),
-        ]);
+        const bootPromise = refreshBootstrap();
+        const authPromise = needsSession
+          ? apiClient.authenticatePlatform(getPlatformAuthPayload()).catch(() => null)
+          : Promise.resolve(null);
+
+        const [boot, initialAuthRes] = await Promise.all([bootPromise, authPromise]);
         if (!active) return;
 
         let activeAuthRes = initialAuthRes;
         if (!activeAuthRes && !boot.me) {
-          activeAuthRes = await apiClient
-            .authenticatePlatform(getPlatformAuthPayload())
-            .catch(() => null);
+          const fallbackPayload = getPlatformAuthPayload();
+          activeAuthRes = await apiClient.authenticatePlatform(fallbackPayload).catch(() => null);
+          if (!activeAuthRes && fallbackPayload.platform !== 'web') {
+            // If Messenger initData is temporarily empty or stale in WebView, establish a live web session instead of dropping offline.
+            activeAuthRes = await apiClient
+              .authenticatePlatform({
+                platform: 'web',
+                initData: '',
+                webUserId: `fallback-${Date.now().toString(36)}`,
+                firstName: fallbackPayload.firstName || 'Гость',
+              })
+              .catch(() => null);
+          }
           if (!active) return;
         }
 
@@ -260,7 +298,7 @@ function AppShell({
           await Promise.all([
             refreshMyOrders(),
             activeUser.role === 'cook' || activeUser.role === 'admin'
-              ? refreshKitchenOrders()
+              ? refreshKitchenOrders({ alertUnseenOnline: false })
               : Promise.resolve(),
           ]);
         }
@@ -285,9 +323,18 @@ function AppShell({
     const handleResumeCheck = () => {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
       const now = Date.now();
-      if (now - lastCheckedAt < 3000) return;
+      if (now - lastCheckedAt < 3500) return;
       lastCheckedAt = now;
-      void runVersionCheck();
+      void (async () => {
+        const reloading = await runVersionCheck();
+        if (reloading || !backendOnlineRef.current) return;
+        await refreshBootstrap().catch(() => undefined);
+        await refreshMyOrders();
+        const cur = authUserRef.current;
+        if (cur && (cur.role === 'cook' || cur.role === 'admin')) {
+          await refreshKitchenOrders({ alertUnseenOnline: true });
+        }
+      })();
     };
 
     document.addEventListener('visibilitychange', handleResumeCheck);
@@ -296,7 +343,7 @@ function AppShell({
       document.removeEventListener('visibilitychange', handleResumeCheck);
       window.removeEventListener('focus', handleResumeCheck);
     };
-  }, [runVersionCheck]);
+  }, [refreshBootstrap, refreshKitchenOrders, refreshMyOrders, runVersionCheck]);
 
   useEffect(() => {
     return () => {
@@ -347,6 +394,18 @@ function AppShell({
     const disconnect = connectRealtimeWs(
       sessionToken,
       (msg) => {
+        if (msg.event === 'ws:connected') {
+          const wsRole = (msg.payload as { role?: string })?.role;
+          const cur = authUserRef.current;
+          if (cur && (cur.role === 'cook' || cur.role === 'admin') && wsRole !== 'cook' && wsRole !== 'admin') {
+            void refreshBootstrap()
+              .then((boot) => {
+                if (boot.me) setAuthUser(boot.me);
+              })
+              .catch(() => undefined);
+          }
+          return;
+        }
         if (msg.event === 'settings:updated') {
           const wait = (msg.payload as { waitMinutes?: ReadyTimeMinutes })?.waitMinutes;
           if (wait) {
@@ -399,7 +458,7 @@ function AppShell({
         if (connected) {
           const currentUser = authUserRef.current;
           if (currentUser && (currentUser.role === 'cook' || currentUser.role === 'admin')) {
-            void refreshKitchenOrders().catch(() => undefined);
+            void refreshKitchenOrders({ alertUnseenOnline: true }).catch(() => undefined);
           }
         }
       },
@@ -416,7 +475,7 @@ function AppShell({
     if (!backendOnline || !isStaffMember || wsConnected) return;
     const poll = () => {
       if (document.visibilityState === 'visible') {
-        void refreshKitchenOrders().catch(() => undefined);
+        void refreshKitchenOrders({ alertUnseenOnline: true }).catch(() => undefined);
       }
     };
     const timer = window.setInterval(poll, 8000);
@@ -504,8 +563,34 @@ function AppShell({
 
   const handleSubmitCustomerOrder = async () => {
     if (!backendOnline) {
-      actions.completeOrderSubmission();
-      return;
+      try {
+        await refreshBootstrap();
+      } catch {
+        throw new Error('Нет связи с сервером — проверьте интернет и попробуйте ещё раз');
+      }
+    }
+
+    if (!getStoredSessionToken()) {
+      try {
+        const authPayload = getPlatformAuthPayload();
+        let auth = await apiClient.authenticatePlatform(authPayload).catch(() => null);
+        if (!auth && authPayload.platform !== 'web') {
+          auth = await apiClient
+            .authenticatePlatform({
+              platform: 'web',
+              initData: '',
+              webUserId: `guest-${Date.now().toString(36)}`,
+              firstName: authPayload.firstName || 'Гость',
+            })
+            .catch(() => null);
+        }
+        if (auth?.token) {
+          setSessionToken(auth.token);
+          setAuthUser(auth.user);
+        }
+      } catch {
+        // Proceed cleanly so createOrder gives explicit server feedback
+      }
     }
 
     const items = [

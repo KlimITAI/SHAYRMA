@@ -39,7 +39,7 @@ export function StaffLoginModal({ isOpen, onLogin, onClose }: StaffLoginModalPro
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs animate-fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4 animate-fade-in"
       role="dialog"
       aria-modal="true"
       aria-labelledby="staff-login-title"

@@ -127,6 +127,11 @@ export function readServerConfig(env = process.env) {
 
   const webhookSecret = env.BOT_WEBHOOK_SECRET || 'lyubo-webhook-secret';
 
+  const defaultBotMode =
+    hasLinuxDataMount && /^https:\/\//i.test(publicUrl) && webhookSecret !== 'lyubo-webhook-secret'
+      ? 'webhook'
+      : 'polling';
+
   return {
     port,
     dataDir,
@@ -143,7 +148,7 @@ export function readServerConfig(env = process.env) {
     botWebhookSecret: webhookSecret,
     telegramWebhookSecret: env.TELEGRAM_WEBHOOK_SECRET || webhookSecret,
     maxWebhookSecret: env.MAX_WEBHOOK_SECRET || webhookSecret,
-    botMode: (env.BOT_MODE || 'polling').toLowerCase(),
+    botMode: (env.BOT_MODE || defaultBotMode).toLowerCase(),
     devMode: env.DEV_MODE === 'true',
     buildTimestamp: env.BUILD_TIMESTAMP || String(Date.now()),
     shop: {

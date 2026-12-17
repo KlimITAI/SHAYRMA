@@ -116,12 +116,17 @@ export async function createServerApp({
     shopConfig: config.shop,
     awaitNotifications: false,
   });
+  const maxBotContext = {
+    appTarget: config.maxBotUsername || config.miniAppUrl || '',
+    contactId: null,
+  };
   const botHandler = createBotUpdateHandler({
     db,
     config,
     orderService,
     versionResolver,
     notifications,
+    maxBotContext,
     fetchFn,
   });
 
@@ -224,7 +229,10 @@ export async function createServerApp({
   }
 
   app.use((err, _req, res, _next) => {
-    const status = err?.statusCode || 400;
+    const status =
+      err?.statusCode ||
+      err?.status ||
+      (err?.type === 'entity.parse.failed' ? 400 : 400);
     if (status >= 500 && blackBox) {
       blackBox.logError('HTTP_500', err);
     }
@@ -233,7 +241,7 @@ export async function createServerApp({
 
   server.on('request', app);
 
-  botWorkers = startBotWorkers({ config, botHandler, fetchFn });
+  botWorkers = startBotWorkers({ config, botHandler, maxBotContext, fetchFn });
 
   const effectiveBotMode = resolveEffectiveBotMode(config);
   console.log(

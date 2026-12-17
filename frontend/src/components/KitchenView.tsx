@@ -630,7 +630,16 @@ export function KitchenView({
                   <button
                     key={minutes}
                     type="button"
-                    onClick={() => void onChangeWaitTime(minutes)}
+                    onClick={async () => {
+                      setActionError(null);
+                      try {
+                        await onChangeWaitTime(minutes);
+                      } catch (error) {
+                        setActionError(
+                          error instanceof Error ? error.message : 'Не удалось обновить время ожидания',
+                        );
+                      }
+                    }}
                     className={
                       active
                         ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[13px] font-extrabold text-[#121110] tabular-nums'

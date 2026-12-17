@@ -73,10 +73,51 @@ export function createBotUpdateHandler({
   orderService,
   versionResolver = null,
   notifications = null,
+  maxBotContext = null,
   fetchFn = globalThis.fetch,
 }) {
   const fallbackVersionTag = String(config?.buildTimestamp || Date.now());
   const dedup = createWebhookDeduplicator();
+  const sharedMaxContext = maxBotContext || {
+    appTarget: config?.maxBotUsername || config?.miniAppUrl || '',
+    contactId: null,
+  };
+  let maxMeLookupPromise = null;
+
+  async function resolveSharedMaxTarget(explicitTarget = null) {
+    if (explicitTarget && typeof explicitTarget === 'object') {
+      if (explicitTarget.appTarget) sharedMaxContext.appTarget = explicitTarget.appTarget;
+      if (explicitTarget.contactId) sharedMaxContext.contactId = explicitTarget.contactId;
+    } else if (typeof explicitTarget === 'string' && explicitTarget.trim()) {
+      sharedMaxContext.appTarget = explicitTarget.trim();
+    }
+
+    if (!sharedMaxContext.contactId && config.maxBotToken) {
+      if (!maxMeLookupPromise) {
+        const base = (config.maxApiBase || 'https://platform-api.max.ru').replace(/\/+$/, '');
+        maxMeLookupPromise = fetchFn(`${base}/me`, {
+          headers: { Authorization: config.maxBotToken },
+          signal: AbortSignal.timeout(3500),
+        })
+          .then(async (res) => (res.ok ? res.json().catch(() => null) : null))
+          .then((me) => {
+            if (me?.user_id) sharedMaxContext.contactId = me.user_id;
+            if (!sharedMaxContext.appTarget && me?.username) sharedMaxContext.appTarget = me.username;
+            return sharedMaxContext;
+          })
+          .catch(() => sharedMaxContext)
+          .finally(() => {
+            if (!sharedMaxContext.contactId) maxMeLookupPromise = null;
+          });
+      }
+      await maxMeLookupPromise;
+    }
+
+    return {
+      appTarget: sharedMaxContext.appTarget || config.maxBotUsername || config.miniAppUrl,
+      contactId: sharedMaxContext.contactId || null,
+    };
+  }
 
   async function getCurrentVersionTag() {
     if (!versionResolver) return fallbackVersionTag;
@@ -318,11 +359,9 @@ export function createBotUpdateHandler({
       }
 
       const versionTag = await getCurrentVersionTag();
-      const appTarget =
-        typeof maxTarget === 'string'
-          ? maxTarget
-          : maxTarget?.appTarget || config.maxBotUsername || config.miniAppUrl;
-      const contactId = typeof maxTarget === 'object' ? maxTarget?.contactId : null;
+      const resolvedMax = await resolveSharedMaxTarget(maxTarget);
+      const appTarget = resolvedMax.appTarget;
+      const contactId = resolvedMax.contactId;
       const openAppRes = await sendMax(
         'POST',
         `/messages?${query}`,
@@ -398,7 +437,7 @@ export function createWebhookRoutes({ config, botHandler }) {
 
     res.json({ ok: true });
     setImmediate(() => {
-      void botHandler.handleMaxUpdate(req.body, config.maxBotUsername).catch((err) => {
+      void botHandler.handleMaxUpdate(req.body).catch((err) => {
         console.error('Background MAX webhook error:', scrubSecrets(err));
       });
     });

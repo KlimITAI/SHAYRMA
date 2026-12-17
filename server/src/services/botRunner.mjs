@@ -6,7 +6,7 @@ import { scrubSecrets } from '../config/secrets.mjs';
 /**
  * Starts Telegram and MAX bot webhook registration or long-polling loops cleanly inside the backend process.
  */
-export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch }) {
+export function startBotWorkers({ config, botHandler, maxBotContext = null, fetchFn = globalThis.fetch }) {
   let stopped = false;
   const effectiveMode = resolveEffectiveBotMode(config);
 
@@ -79,7 +79,14 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
       signal: AbortSignal.timeout(30_000),
     });
     const text = await res.text();
-    const parsed = text ? JSON.parse(text) : null;
+    let parsed = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+    }
     if (!res.ok) {
       botStatus.max.lastError = `MAX ${method} ${pathAndQuery} (${res.status})`;
       throw new Error(botStatus.max.lastError);
@@ -128,8 +135,14 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
             }
           } catch (pollErr) {
             if (!stopped) {
+              const cleanMsg = scrubSecrets(pollErr);
+              if (/409|terminated by other getUpdates/i.test(cleanMsg)) {
+                botStatus.telegram.lastError = 'Ожидание завершения предыдущего процесса polling (409)';
+                await new Promise((r) => setTimeout(r, 3500));
+                continue;
+              }
               botStatus.telegram.connected = false;
-              console.error('Telegram poll error:', scrubSecrets(pollErr));
+              console.error('Telegram poll error:', cleanMsg);
               await new Promise((r) => setTimeout(r, 3000));
             }
           }
@@ -152,6 +165,10 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
         const me = await maxCall('GET', '/me');
         const appTarget = config.maxBotUsername || me?.username || config.miniAppUrl;
         const maxTarget = { appTarget, contactId: me?.user_id || null };
+        if (maxBotContext) {
+          maxBotContext.appTarget = appTarget;
+          maxBotContext.contactId = me?.user_id || null;
+        }
         botStatus.max.username = me?.username || String(me?.user_id || '');
         try {
           await maxCall('PATCH', '/me', { commands: buildMaxCommandsPayload() });
@@ -159,16 +176,37 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
           // MAX API PATCH /me commands update is optional if already configured in partner console
         }
 
+        const existingSubsRes = await maxCall('GET', '/subscriptions').catch(() => null);
+        const existingSubs = Array.isArray(existingSubsRes?.subscriptions)
+          ? existingSubsRes.subscriptions
+          : [];
+
         if (effectiveMode === 'webhook' && config.publicUrl) {
           const webhookUrl = `${config.publicUrl}/api/webhooks/max/${config.maxWebhookSecret}`;
-          await maxCall('POST', '/subscriptions', {
-            url: webhookUrl,
-            update_types: ['message_created', 'bot_started', 'message_callback'],
-            secret: config.maxWebhookSecret,
-          });
+          let hasExactSub = false;
+          for (const sub of existingSubs) {
+            if (sub?.url === webhookUrl) {
+              hasExactSub = true;
+            } else if (sub?.url) {
+              await maxCall('DELETE', `/subscriptions?url=${encodeURIComponent(sub.url)}`).catch(() => null);
+            }
+          }
+          if (!hasExactSub) {
+            await maxCall('POST', '/subscriptions', {
+              url: webhookUrl,
+              update_types: ['message_created', 'bot_started', 'message_callback'],
+              secret: config.maxWebhookSecret,
+            });
+          }
           botStatus.max.connected = true;
           console.log(`MAX bot webhook configured: @${botStatus.max.username} -> ${config.publicUrl}/api/webhooks/max/[SECRET]`);
           return;
+        }
+
+        for (const sub of existingSubs) {
+          if (sub?.url) {
+            await maxCall('DELETE', `/subscriptions?url=${encodeURIComponent(sub.url)}`).catch(() => null);
+          }
         }
 
         botStatus.max.connected = true;

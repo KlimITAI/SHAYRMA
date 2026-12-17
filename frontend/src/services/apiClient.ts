@@ -78,9 +78,25 @@ export function setStoredSessionToken(token: string): void {
 
 const RETRYABLE_HTTP_STATUSES = new Set([408, 502, 503, 504]);
 
-function isIdempotentRequest(path: string, method?: string): boolean {
+function isIdempotentRequest(path: string, method?: string, body?: BodyInit | null): boolean {
   const normalizedMethod = (method || 'GET').toUpperCase();
-  return normalizedMethod === 'GET' || path === '/api/auth/session';
+  if (normalizedMethod === 'GET' || path === '/api/auth/session') {
+    return true;
+  }
+  if (
+    normalizedMethod === 'POST' &&
+    (path === '/api/orders' || path === '/api/kitchen/orders/window') &&
+    typeof body === 'string' &&
+    body.includes('"idempotencyKey"')
+  ) {
+    try {
+      const parsed = JSON.parse(body) as { idempotencyKey?: unknown };
+      return typeof parsed.idempotencyKey === 'string' && parsed.idempotencyKey.trim().length > 0;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 async function waitMs(ms: number): Promise<void> {
@@ -101,7 +117,7 @@ export class HttpStatusError extends Error {
 async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs = 10000): Promise<T> {
   const base = resolveApiBaseUrl();
   const token = getStoredSessionToken();
-  const canRetry = isIdempotentRequest(path, options.method) && !options.signal;
+  const canRetry = isIdempotentRequest(path, options.method, options.body) && !options.signal;
   const maxAttempts = canRetry ? 3 : 1;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {

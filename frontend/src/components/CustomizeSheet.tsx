@@ -92,7 +92,7 @@ function CustomizeSheetBody({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-xs animate-fade-in sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/82 animate-fade-in sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="customize-sheet-title"

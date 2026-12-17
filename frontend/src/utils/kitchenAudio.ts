@@ -5,6 +5,7 @@ let cachedBuffer: AudioBuffer | null = null;
 let decodePromise: Promise<AudioBuffer | null> | null = null;
 let cachedHtmlAudio: HTMLAudioElement | null = null;
 let didWarmSilentUnlock = false;
+let didWarmHtmlAudio = false;
 
 export interface AudioBufferLike {
   numberOfChannels: number;
@@ -180,7 +181,7 @@ function playSynthBellFallback(ctx: AudioContext): boolean {
 }
 
 export function isKitchenAudioUnlocked(): boolean {
-  return sharedAudioCtx?.state === 'running';
+  return sharedAudioCtx?.state === 'running' || didWarmHtmlAudio;
 }
 
 /**
@@ -199,8 +200,25 @@ export async function preloadKitchenAudio(): Promise<void> {
  */
 export async function unlockKitchenAudio(): Promise<boolean> {
   const ctx = getAudioContext();
-  ensureHtmlAudio();
-  if (!ctx) return false;
+  const htmlAudio = ensureHtmlAudio();
+  let unlockedAny = false;
+
+  if (htmlAudio && !didWarmHtmlAudio) {
+    try {
+      const prevMuted = htmlAudio.muted;
+      htmlAudio.muted = true;
+      await htmlAudio.play();
+      htmlAudio.pause();
+      htmlAudio.currentTime = 0;
+      htmlAudio.muted = prevMuted;
+      didWarmHtmlAudio = true;
+      unlockedAny = true;
+    } catch {
+      // Ignore autoplay errors if HTMLAudio cannot unlock yet
+    }
+  }
+
+  if (!ctx) return unlockedAny;
 
   try {
     // Call resume() synchronously inside the gesture handler before awaiting anything.
@@ -223,7 +241,7 @@ export async function unlockKitchenAudio(): Promise<boolean> {
   } catch {
     // Ignore autoplay resume errors until next user gesture
   }
-  return false;
+  return unlockedAny || didWarmHtmlAudio;
 }
 
 /**

@@ -186,7 +186,7 @@ function loadExternalSdkOnce(src: string, isReady: () => boolean): Promise<void>
     if (existing) {
       existing.addEventListener('load', done, { once: true });
       existing.addEventListener('error', done, { once: true });
-      window.setTimeout(done, 1500);
+      window.setTimeout(done, 2500);
       return;
     }
 
@@ -196,7 +196,7 @@ function loadExternalSdkOnce(src: string, isReady: () => boolean): Promise<void>
     script.onload = done;
     script.onerror = done;
     document.head.appendChild(script);
-    window.setTimeout(done, 1500);
+    window.setTimeout(done, 2500);
   });
 }
 

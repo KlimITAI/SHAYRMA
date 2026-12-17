@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { WebSocket } from 'ws';
 import { createServerApp } from '../src/app.mjs';
 import { parseAdminIds } from '../src/config/env.mjs';
+import { startBotWorkers } from '../src/services/botRunner.mjs';
 import { createNotificationService, formatStaffOrderMessage } from '../src/services/notifications.mjs';
 import { runRestoreCli } from '../../scripts/restore-stock.mjs';
 
@@ -833,6 +834,255 @@ describe('Final Production Audit — E2E & Resilience', () => {
       afterApply.close();
       return;
     } finally {
+      await srv.close().catch(() => undefined);
+      srv.cleanupFiles();
+    }
+  });
+
+  it('9. Handles concurrent idempotency race, clean 4xx HTTP errors, linked WS delivery, staff dedup, MAX webhook contactId & sub cleanup', async () => {
+    const botFetchCalls = [];
+    const customFetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      const method = String(init.method || 'GET').toUpperCase();
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+      botFetchCalls.push({ method, url: urlStr, body });
+
+      if (urlStr.includes('api.telegram.org')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { ok: true, result: urlStr.includes('/getMe') ? { id: 1, username: 'lyubo_audit_bot' } : { message_id: botFetchCalls.length } };
+          },
+          async text() {
+            return JSON.stringify({ ok: true, result: { message_id: botFetchCalls.length } });
+          },
+        };
+      }
+
+      if (urlStr.endsWith('/me')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { user_id: 554433, username: 'lyubo_audit_bot' };
+          },
+          async text() {
+            return JSON.stringify({ user_id: 554433, username: 'lyubo_audit_bot' });
+          },
+        };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { message: { body: { mid: `max-${botFetchCalls.length}` } } };
+        },
+        async text() {
+          return JSON.stringify({ message: { body: { mid: `max-${botFetchCalls.length}` } } });
+        },
+      };
+    };
+
+    const srv = await startAuditHarness({
+      adminIds: 'telegram:100,max:9902',
+      customFetch,
+    });
+    let linkedWs;
+
+    try {
+      const adminAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 100, first_name: 'Клим' }),
+        },
+      });
+      const adminToken = adminAuth.data.token;
+
+      const guestAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 778, first_name: 'Иван' }),
+        },
+      });
+      const guestToken = guestAuth.data.token;
+
+      // 1) Concurrent double-tap POST /api/orders with same idempotencyKey must not 500
+      const racePayload = {
+        phone: '89994443322',
+        fulfillment: 'pickup',
+        paymentMethod: 'cash',
+        requestedWaitMinutes: 15,
+        comment: '',
+        idempotencyKey: 'idem-concurrent-9001',
+        items: [{ kind: 'shawarma', itemId: 'lyubo-kazachya', quantity: 1, addonIds: [], removedIngredients: [] }],
+      };
+      const [resA, resB] = await Promise.all([
+        reqJson(srv.baseUrl, '/api/orders', { method: 'POST', token: guestToken, body: racePayload }),
+        reqJson(srv.baseUrl, '/api/orders', { method: 'POST', token: guestToken, body: racePayload }),
+      ]);
+      assert.ok([200, 201].includes(resA.status), `Expected 200/201, got ${resA.status}`);
+      assert.ok([200, 201].includes(resB.status), `Expected 200/201, got ${resB.status}`);
+      assert.equal(resA.data.order.id, resB.data.order.id);
+      assert.ok(resA.data.deduplicated || resB.data.deduplicated || resA.status !== resB.status);
+
+      // 2) Domain errors map to clean 400 / 404 JSON instead of 500
+      const stopRes = await reqJson(srv.baseUrl, '/api/kitchen/stop-list', {
+        method: 'PATCH',
+        token: adminToken,
+        body: { kind: 'menu', id: 'lyubo-klassika', inStopList: true },
+      });
+      assert.equal(stopRes.status, 200);
+
+      const stoppedOrderRes = await reqJson(srv.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: guestToken,
+        body: {
+          phone: '89994443322',
+          fulfillment: 'pickup',
+          paymentMethod: 'cash',
+          requestedWaitMinutes: 15,
+          comment: '',
+          idempotencyKey: 'idem-stopped-9002',
+          items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+        },
+      });
+      assert.equal(stoppedOrderRes.status, 400);
+      assert.match(stoppedOrderRes.data.error, /на стопе/i);
+
+      const missingReadyRes = await reqJson(srv.baseUrl, '/api/kitchen/orders/999999/ready', {
+        method: 'POST',
+        token: adminToken,
+        body: {},
+      });
+      assert.equal(missingReadyRes.status, 404);
+      assert.match(missingReadyRes.data.error, /не найден/i);
+
+      // 3) Staff link suppresses ghost .env duplicate and delivers linked WS events
+      const linkRes = await reqJson(srv.baseUrl, '/api/admin/staff', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          platform: 'telegram',
+          platformUserId: '100',
+          firstName: 'Клим',
+          role: 'admin',
+          linkedMaxId: '9902',
+        },
+      });
+      assert.equal(linkRes.status, 200);
+
+      const staffRes = await reqJson(srv.baseUrl, '/api/admin/staff', { token: adminToken });
+      assert.equal(staffRes.status, 200);
+      const ghostMaxEnv = staffRes.data.staff.find(
+        (m) => m.platform === 'max' && m.platformUserId === '9902' && m.isEnvSuperAdmin,
+      );
+      assert.equal(ghostMaxEnv, undefined);
+
+      const linkedWsMessages = [];
+      linkedWs = new WebSocket(`${srv.wsBaseUrl}/ws?token=${encodeURIComponent(adminToken)}`);
+      await new Promise((resolve) => linkedWs.once('open', resolve));
+      linkedWs.on('message', (raw) => linkedWsMessages.push(JSON.parse(String(raw))));
+      await new Promise((r) => setTimeout(r, 40));
+      srv.runtime.hub.sendToUser('max', '9902', 'order:linked_ping', { tag: 'linked-ok' });
+      await new Promise((r) => setTimeout(r, 50));
+      assert.ok(linkedWsMessages.some((m) => m.event === 'order:linked_ping' && m.payload?.tag === 'linked-ok'));
+
+      // 4) MAX webhook resolves /me contactId and sends open_app with contact_id
+      botFetchCalls.length = 0;
+      const maxHookRes = await reqJson(srv.baseUrl, `/api/webhooks/max/${srv.config.maxWebhookSecret}`, {
+        method: 'POST',
+        headers: { 'x-max-bot-api-secret': srv.config.maxWebhookSecret },
+        body: {
+          update_type: 'bot_started',
+          chat_id: 9012,
+          user: { user_id: 9012, name: 'Мария' },
+          timestamp: 1797500099,
+        },
+      });
+      assert.equal(maxHookRes.status, 200);
+      await new Promise((r) => setTimeout(r, 80));
+
+      const maxMeCall = botFetchCalls.find((c) => c.url.endsWith('/me'));
+      const maxWelcomeCall = botFetchCalls.find((c) => c.url.includes('/messages?user_id=9012'));
+      assert.ok(maxMeCall, 'Expected lazy GET /me lookup in MAX webhook handler');
+      assert.ok(maxWelcomeCall, 'Expected MAX welcome message after bot_started');
+      assert.equal(maxWelcomeCall.body.attachments[0].payload.buttons[0][0].type, 'open_app');
+      assert.equal(maxWelcomeCall.body.attachments[0].payload.buttons[0][0].contact_id, 554433);
+
+      // 5) startBotWorkers webhook mode cleans stale MAX subscriptions & avoids duplicate POST /subscriptions
+      const subCalls = [];
+      const expectedHookUrl = `${srv.config.publicUrl}/api/webhooks/max/${srv.config.maxWebhookSecret}`;
+      const workerFetch = async (url, init = {}) => {
+        const urlStr = String(url);
+        const method = String(init.method || 'GET').toUpperCase();
+        const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+        subCalls.push({ method, url: urlStr, body });
+
+        if (urlStr.includes('api.telegram.org')) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { ok: true, result: urlStr.includes('/getMe') ? { id: 1, username: 'lyubo_audit_bot' } : true };
+            },
+          };
+        }
+        if (urlStr.endsWith('/me')) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { user_id: 554433, username: 'lyubo_audit_bot' };
+            },
+            async text() {
+              return JSON.stringify({ user_id: 554433, username: 'lyubo_audit_bot' });
+            },
+          };
+        }
+        if (method === 'GET' && urlStr.endsWith('/subscriptions')) {
+          return {
+            ok: true,
+            status: 200,
+            async text() {
+              return JSON.stringify({
+                subscriptions: [
+                  { url: 'https://stale-tunnel.example/api/webhooks/max/old' },
+                  { url: expectedHookUrl },
+                ],
+              });
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          async text() {
+            return JSON.stringify({ success: true });
+          },
+        };
+      };
+
+      const workers = startBotWorkers({
+        config: { ...srv.config, botMode: 'webhook' },
+        botHandler: { handleTelegramUpdate: async () => {}, handleMaxUpdate: async () => {} },
+        maxBotContext: {},
+        fetchFn: workerFetch,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      workers.stop();
+
+      const delStale = subCalls.find(
+        (c) => c.method === 'DELETE' && c.url.includes(encodeURIComponent('https://stale-tunnel.example/api/webhooks/max/old')),
+      );
+      const dupPost = subCalls.find((c) => c.method === 'POST' && c.url.endsWith('/subscriptions'));
+      assert.ok(delStale, 'Expected stale MAX webhook subscription to be deleted');
+      assert.equal(dupPost, undefined, 'Expected no duplicate POST /subscriptions when webhookUrl already exists');
+    } finally {
+      if (linkedWs && linkedWs.readyState <= 1) linkedWs.close();
       await srv.close().catch(() => undefined);
       srv.cleanupFiles();
     }

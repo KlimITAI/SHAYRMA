@@ -79,4 +79,57 @@ describe('apiClient tunnel resilience', () => {
     await expect(apiClient.bootstrap()).rejects.toThrow('Unauthorized');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('retries idempotent POST /api/orders with idempotencyKey once on 503', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'Upstream unavailable' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ deduplicated: true, order: { id: 42, orderNumber: 142 } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const result = await apiClient.createOrder({
+      phone: '89991112233',
+      fulfillment: 'pickup',
+      paymentMethod: 'cash',
+      requestedWaitMinutes: 15,
+      comment: '',
+      idempotencyKey: 'idem-client-retry-1',
+      items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+    });
+    expect(result.order.id).toBe(42);
+    expect(result.deduplicated).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry POST /api/orders without idempotencyKey on 503', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: 'Upstream unavailable' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    await expect(
+      apiClient.createOrder({
+        phone: '89991112233',
+        fulfillment: 'pickup',
+        paymentMethod: 'cash',
+        requestedWaitMinutes: 15,
+        comment: '',
+        items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+      }),
+    ).rejects.toThrow('Upstream unavailable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

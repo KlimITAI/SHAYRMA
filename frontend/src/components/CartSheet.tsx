@@ -115,7 +115,7 @@ function CartSheetBody({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-xs animate-fade-in sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/82 animate-fade-in sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cart-sheet-title"
@@ -526,7 +526,7 @@ function CartSheetBody({
             ) : null}
 
             {/* Sticky bottom CTA */}
-            <div className="sticky bottom-0 z-20 -mx-4 border-t border-white/[0.06] bg-[#1C1A18]/95 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-md">
+            <div className="sticky bottom-0 z-20 -mx-4 border-t border-white/[0.06] bg-[#1C1A18] px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
               <div className="mb-3 flex items-center justify-between text-[14px]">
                 <span className="text-[#B9B0A4]">Итого к оплате при получении</span>
                 <span className="font-display text-[18px] font-extrabold text-[#F7F2EA] tabular-nums">

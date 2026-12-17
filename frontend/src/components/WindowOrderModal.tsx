@@ -56,13 +56,15 @@ export function WindowOrderModal({
 
   if (!isOpen) return null;
 
-  const dish = activeMenu.find((m) => m.id === selectedDishId) || activeMenu[0] || menuItems[0];
-  const dishAddons = getAddonsForShawarma(
-    dish.id,
-    addons.filter((a) => !a.inStopList),
-  );
+  const dish = activeMenu.find((m) => m.id === selectedDishId) || activeMenu[0] || null;
+  const dishAddons = dish
+    ? getAddonsForShawarma(
+        dish.id,
+        addons.filter((a) => !a.inStopList),
+      )
+    : [];
   const pickedAddons = dishAddons.filter((a) => selectedAddonIds.includes(a.id));
-  const totalRub = calculateItemTotal(dish.priceRub, pickedAddons, quantity);
+  const totalRub = dish ? calculateItemTotal(dish.priceRub, pickedAddons, quantity) : 0;
 
   const toggleAddon = (id: string) => {
     setSelectedAddonIds((prev) =>
@@ -78,6 +80,10 @@ export function WindowOrderModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!dish) {
+      setError('Все блюда сейчас в стоп-листе');
+      return;
+    }
     setError(null);
     setSubmitting(true);
     try {
@@ -290,9 +296,15 @@ export function WindowOrderModal({
 
           {error ? <p className="text-[12.5px] text-[#FF7A80]">{error}</p> : null}
 
+          {activeMenu.length === 0 ? (
+            <p className="rounded-xl bg-[#C8232C]/15 px-3 py-2 text-[12.5px] font-semibold text-[#FFB2B6]">
+              Все основные блюда сейчас в стоп-листе. Снимите стоп-лист перед оформлением заказа.
+            </p>
+          ) : null}
+
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !dish}
             className="flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl bg-[#C8232C] px-4 text-[14.5px] font-bold text-white hover:bg-[#DA2B35] disabled:opacity-50"
           >
             {submitting ? 'Проводим...' : `Взять в работу · ${formatPriceRub(totalRub)}`}
