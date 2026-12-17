@@ -10,7 +10,6 @@ import {
   Plus,
   Timer,
   Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { READY_TIME_OPTIONS } from '../data/menu';
@@ -28,7 +27,6 @@ import type {
   UserRole,
 } from '../types/menu';
 import { formatPriceRub } from '../utils/menuLogic';
-import { unlockKitchenAudio } from '../utils/kitchenAudio';
 import { CookStockModal } from './kitchen/CookStockModal';
 import { CookTechCardsTab } from './kitchen/CookTechCardsTab';
 import { RecipeSheetModal } from './kitchen/RecipeSheetModal';
@@ -43,9 +41,9 @@ interface KitchenViewProps {
   menuItems: readonly ShawarmaItem[];
   addons: readonly AddonItem[];
   drinks: readonly DrinkItem[];
-  audioEnabled: boolean;
+  audioUnlocked: boolean;
   flashBannerText: string | null;
-  onEnableAudio: (enabled: boolean) => void;
+  onTestAudio: () => Promise<void>;
   onChangeWaitTime: (minutes: ReadyTimeMinutes) => Promise<void>;
   onToggleStopList: (kind: 'menu' | 'addon' | 'drink', id: string, inStopList: boolean) => Promise<void>;
   onCreateWindowOrder: Parameters<typeof WindowOrderModal>[0]['onCreate'];
@@ -86,9 +84,9 @@ export function KitchenView({
   menuItems,
   addons,
   drinks,
-  audioEnabled,
+  audioUnlocked,
   flashBannerText,
-  onEnableAudio,
+  onTestAudio,
   onChangeWaitTime,
   onToggleStopList,
   onCreateWindowOrder,
@@ -109,6 +107,7 @@ export function KitchenView({
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
   const [testingOrder, setTestingOrder] = useState(false);
+  const [testingSound, setTestingSound] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const loadKitchenContext = useCallback(async () => {
@@ -140,12 +139,12 @@ export function KitchenView({
 
   const activeOrders = orders.filter((o) => o.status === 'pending' || o.status === 'preparing');
 
-  const handleSoundToggle = async () => {
-    if (!audioEnabled) {
-      const ok = await unlockKitchenAudio();
-      onEnableAudio(ok);
-    } else {
-      onEnableAudio(false);
+  const handleTestSoundClick = async () => {
+    setTestingSound(true);
+    try {
+      await onTestAudio();
+    } finally {
+      setTestingSound(false);
     }
   };
 
@@ -179,15 +178,17 @@ export function KitchenView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleSoundToggle()}
+              disabled={testingSound}
+              onClick={() => void handleTestSoundClick()}
+              title="Звук онлайн-заказов всегда включён — нажмите для проверки громкости"
               className={
-                audioEnabled
-                  ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 text-[12.5px] font-bold text-emerald-300 ring-1 ring-emerald-500/40'
-                  : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12.5px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]/40'
+                audioUnlocked
+                  ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 text-[12.5px] font-bold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/25'
+                  : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500/20 px-3 text-[12.5px] font-bold text-amber-200 ring-1 ring-amber-400/45 hover:bg-amber-500/25'
               }
             >
-              {audioEnabled ? <Volume2 className="h-4 w-4" aria-hidden="true" /> : <VolumeX className="h-4 w-4" aria-hidden="true" />}
-              <span>{audioEnabled ? 'Звук включён' : 'Включить звук'}</span>
+              <Volume2 className="h-4 w-4" aria-hidden="true" />
+              <span>{audioUnlocked ? 'Звук заказа вкл · Тест' : 'Звук вкл · Нажмите для теста'}</span>
             </button>
 
             <button

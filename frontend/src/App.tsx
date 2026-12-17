@@ -46,7 +46,12 @@ import type {
   ShopSettings,
 } from './types/menu';
 import { APP_VERSION, checkAndReloadIfStale } from './utils/appVersion';
-import { playKitchenOrderChime } from './utils/kitchenAudio';
+import {
+  isKitchenAudioUnlocked,
+  playKitchenOrderChime,
+  preloadKitchenAudio,
+  unlockKitchenAudio,
+} from './utils/kitchenAudio';
 import { getShopScheduleDisplay } from './utils/menuLogic';
 import {
   ensureMiniAppSdkReady,
@@ -86,12 +91,42 @@ function AppShell({
   const [isMyOrdersOpen, setIsMyOrdersOpen] = useState(false);
   const [isStaffLoginOpen, setIsStaffLoginOpen] = useState(false);
 
-  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [audioUnlocked, setAudioUnlocked] = useState(() => isKitchenAudioUnlocked());
   const [flashBannerText, setFlashBannerText] = useState<string | null>(null);
-  const audioEnabledRef = useRef(false);
-  audioEnabledRef.current = audioEnabled;
+  const playedOrderIdsRef = useRef<Set<number>>(new Set());
+  const pendingOrderSoundRef = useRef(false);
+  const flashTimerRef = useRef<number | null>(null);
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
+
+  const notifyIncomingOnlineOrder = useCallback((order: BackendOrder) => {
+    if (order.source === 'window' || playedOrderIdsRef.current.has(order.id)) {
+      return;
+    }
+    playedOrderIdsRef.current.add(order.id);
+    if (playedOrderIdsRef.current.size > 200) {
+      const oldest = playedOrderIdsRef.current.values().next().value;
+      if (oldest !== undefined) playedOrderIdsRef.current.delete(oldest);
+    }
+
+    setFlashBannerText(`Новый онлайн-заказ #${order.orderNumber} (${order.source.toUpperCase()})`);
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashBannerText(null);
+      flashTimerRef.current = null;
+    }, 8000);
+
+    void playKitchenOrderChime().then((played) => {
+      if (played) {
+        setAudioUnlocked(true);
+        pendingOrderSoundRef.current = false;
+      } else {
+        pendingOrderSoundRef.current = true;
+      }
+    });
+  }, []);
 
   const refreshBootstrap = useCallback(async () => {
     const data = await apiClient.bootstrap();
@@ -252,22 +287,64 @@ function AppShell({
           });
           setAdminRefreshKey((k) => k + 1);
 
-          if (msg.event === 'order:created' && order.source !== 'window') {
-            setFlashBannerText(`Новый онлайн-заказ #${order.orderNumber} (${order.source.toUpperCase()})`);
-            window.setTimeout(() => setFlashBannerText(null), 8000);
-            if (audioEnabledRef.current) {
-              void playKitchenOrderChime();
-            }
+          if (msg.event === 'order:created') {
+            notifyIncomingOnlineOrder(order);
           }
         }
       }
     });
 
     return disconnect;
-  }, [backendOnline, onDefaultWaitChanged, refreshBootstrap, sessionToken]);
+  }, [backendOnline, notifyIncomingOnlineOrder, onDefaultWaitChanged, refreshBootstrap, sessionToken]);
 
   const role = authUser?.role || 'guest';
   const waitMinutes: ReadyTimeMinutes = settings?.waitMinutes || 15;
+  const isStaffMember = role === 'cook' || role === 'admin';
+
+  useEffect(() => {
+    if (!isStaffMember) return;
+    let active = true;
+
+    const tryUnlock = async () => {
+      // Unlock synchronously on gesture before preloading MP3 buffer.
+      const unlockPromise = unlockKitchenAudio();
+      void preloadKitchenAudio();
+      const ok = await unlockPromise;
+      if (!active) return;
+      if (ok) {
+        setAudioUnlocked(true);
+        if (pendingOrderSoundRef.current) {
+          pendingOrderSoundRef.current = false;
+          void playKitchenOrderChime();
+        }
+      }
+    };
+
+    void tryUnlock();
+
+    const handleGesture = () => {
+      void tryUnlock();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void tryUnlock();
+      }
+    };
+
+    document.addEventListener('pointerdown', handleGesture, { capture: true, passive: true });
+    document.addEventListener('touchstart', handleGesture, { capture: true, passive: true });
+    document.addEventListener('keydown', handleGesture, { capture: true, passive: true });
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      active = false;
+      document.removeEventListener('pointerdown', handleGesture, { capture: true });
+      document.removeEventListener('touchstart', handleGesture, { capture: true });
+      document.removeEventListener('keydown', handleGesture, { capture: true });
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isStaffMember]);
+
   const scheduleDisplay = getShopScheduleDisplay(schedule);
   const isInsideMessenger = platform === 'telegram' || platform === 'max';
   const isStaffWorkspace = activeView !== 'storefront';
@@ -345,6 +422,9 @@ function AppShell({
   };
 
   const handleAdminPasscodeLogin = async (passcode: string) => {
+    void unlockKitchenAudio().then((ok) => {
+      if (ok) setAudioUnlocked(true);
+    });
     const res = await apiClient.adminLogin(passcode);
     setAuthUser(res.user);
     setSessionToken(res.token);
@@ -353,15 +433,14 @@ function AppShell({
   };
 
   const handleFakeTestOrder = async () => {
+    await unlockKitchenAudio().then((ok) => {
+      if (ok) setAudioUnlocked(true);
+    });
     const res = await apiClient.createFakeTestOrder();
     setKitchenOrders((prev) =>
       prev.some((o) => o.id === res.order.id) ? prev : [res.order, ...prev],
     );
-    setFlashBannerText(`Тестовый онлайн-заказ #${res.order.orderNumber} создан`);
-    window.setTimeout(() => setFlashBannerText(null), 6000);
-    if (audioEnabled) {
-      void playKitchenOrderChime();
-    }
+    notifyIncomingOnlineOrder(res.order);
     setAdminRefreshKey((k) => k + 1);
   };
 
@@ -466,9 +545,14 @@ function AppShell({
                 menuItems={menuItems}
                 addons={addons}
                 drinks={drinks}
-                audioEnabled={audioEnabled}
+                audioUnlocked={audioUnlocked}
                 flashBannerText={flashBannerText}
-                onEnableAudio={setAudioEnabled}
+                onTestAudio={async () => {
+                  const ok = await unlockKitchenAudio();
+                  if (ok) setAudioUnlocked(true);
+                  const played = await playKitchenOrderChime();
+                  if (played) setAudioUnlocked(true);
+                }}
                 onChangeWaitTime={async (minutes) => {
                   const res = await apiClient.setWaitTime(minutes);
                   setSettings((prev) => (prev ? { ...prev, waitMinutes: res.waitMinutes } : prev));
