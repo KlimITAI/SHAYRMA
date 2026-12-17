@@ -41,12 +41,18 @@ describe('DB seeding, platform user keys, and idempotent recipe deduction', () =
   });
 
   it('isolates users by unique (platform, platform_user_id) pair and assigns ADMIN_IDS', async () => {
-    const db = await createTempDb('telegram:777,max:888');
+    const db = await createTempDb('telegram:777,telegram:@viktor_savelev93,max:888');
     try {
       const tgAdmin = await db.upsertPlatformUser({
         platform: 'telegram',
         platformUserId: '777',
         firstName: 'Владелец TG',
+      });
+      const tgHandleAdmin = await db.upsertPlatformUser({
+        platform: 'telegram',
+        platformUserId: '999000',
+        firstName: 'Виктор',
+        username: 'VIKTOR_SAVELEV93',
       });
       const maxGuestWithSameId = await db.upsertPlatformUser({
         platform: 'max',
@@ -61,8 +67,13 @@ describe('DB seeding, platform user keys, and idempotent recipe deduction', () =
 
       assert.notEqual(tgAdmin.id, maxGuestWithSameId.id);
       assert.equal(tgAdmin.role, 'admin');
+      assert.equal(tgHandleAdmin.role, 'admin');
       assert.equal(maxGuestWithSameId.role, 'guest');
       assert.equal(maxAdmin.role, 'admin');
+
+      const recipients = await db.listStaffRecipients();
+      assert.ok(recipients.some((r) => r.platformUserId === '999000'));
+      assert.equal(recipients.some((r) => r.platformUserId.startsWith('@')), false);
     } finally {
       await db.close();
     }

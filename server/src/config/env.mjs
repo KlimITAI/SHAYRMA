@@ -33,7 +33,7 @@ export function loadServerEnv() {
 }
 
 /**
- * Parses ADMIN_IDS like "telegram:123456,max:789012" into normalized keys Set.
+ * Parses ADMIN_IDS like "telegram:123456,telegram:@username,max:789012" into normalized keys Set.
  */
 export function parseAdminIds(raw = '') {
   const set = new Set();
@@ -43,17 +43,26 @@ export function parseAdminIds(raw = '') {
     const colon = cleaned.indexOf(':');
     if (colon === -1) continue;
     const platform = cleaned.slice(0, colon).trim().toLowerCase();
-    const userId = cleaned.slice(colon + 1).trim();
-    if (platform && userId) {
-      set.add(`${platform}:${userId}`);
+    const rawIdentifier = cleaned.slice(colon + 1).trim();
+    const identifier = rawIdentifier.startsWith('@')
+      ? `@${rawIdentifier.slice(1).toLowerCase()}`
+      : rawIdentifier;
+    if (platform && identifier && identifier !== '@') {
+      set.add(`${platform}:${identifier}`);
     }
   }
   return set;
 }
 
-export function isSuperAdminId(adminIdsSet, platform, platformUserId) {
-  if (!platform || !platformUserId || !adminIdsSet) return false;
-  return adminIdsSet.has(`${String(platform).toLowerCase()}:${String(platformUserId)}`);
+export function isSuperAdminId(adminIdsSet, platform, platformUserId, username = '') {
+  if (!platform || !adminIdsSet) return false;
+  const normPlatform = String(platform).toLowerCase();
+  const normId = platformUserId !== undefined && platformUserId !== null ? String(platformUserId) : '';
+  if (normId && adminIdsSet.has(`${normPlatform}:${normId}`)) {
+    return true;
+  }
+  const cleanUser = String(username || '').trim().replace(/^@+/, '').toLowerCase();
+  return Boolean(cleanUser && adminIdsSet.has(`${normPlatform}:@${cleanUser}`));
 }
 
 export function readServerConfig(env = process.env) {

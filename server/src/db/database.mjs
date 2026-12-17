@@ -243,15 +243,15 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
 
   await initSchemaAndSeed();
 
-  function effectiveRole(platform, platformUserId, storedRole) {
-    if (isSuperAdminId(adminIds, platform, platformUserId)) {
+  function effectiveRole(platform, platformUserId, storedRole, username = '') {
+    if (isSuperAdminId(adminIds, platform, platformUserId, username)) {
       return 'admin';
     }
     return storedRole || 'guest';
   }
 
   function mapUserRow(row) {
-    const role = effectiveRole(row.platform, row.platform_user_id, row.role);
+    const role = effectiveRole(row.platform, row.platform_user_id, row.role, row.username || '');
     return {
       id: Number(row.id),
       platform: row.platform,
@@ -260,7 +260,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       firstName: row.first_name,
       phone: row.phone || '',
       role,
-      isEnvSuperAdmin: isSuperAdminId(adminIds, row.platform, row.platform_user_id),
+      isEnvSuperAdmin: isSuperAdminId(adminIds, row.platform, row.platform_user_id, row.username || ''),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -313,7 +313,8 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
         [normPlatform, normId],
       );
-      const resolvedRole = isSuperAdminId(adminIds, normPlatform, normId)
+      const resolvedUsername = username || existing?.username || '';
+      const resolvedRole = isSuperAdminId(adminIds, normPlatform, normId, resolvedUsername)
         ? 'admin'
         : existing?.role || 'guest';
 
@@ -354,6 +355,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         if (seen.has(composite)) continue;
         const [platform, platformUserId] = composite.split(':');
         if (platform !== 'telegram' && platform !== 'max') continue;
+        if (!platformUserId || platformUserId.startsWith('@')) continue;
         combined.push({
           id: null,
           platform,
@@ -373,7 +375,13 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         `SELECT * FROM users WHERE role IN ('cook', 'admin') ORDER BY updated_at DESC`,
       );
       const dbUsers = rows.map(mapUserRow);
-      const seen = new Set(dbUsers.map((u) => `${u.platform}:${u.platformUserId}`));
+      const seen = new Set();
+      for (const u of dbUsers) {
+        seen.add(`${u.platform}:${u.platformUserId}`);
+        if (u.username) {
+          seen.add(`${u.platform}:@${u.username.toLowerCase()}`);
+        }
+      }
       const envAdmins = [];
       for (const composite of adminIds) {
         if (seen.has(composite)) continue;
@@ -382,7 +390,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
           id: null,
           platform,
           platformUserId,
-          username: '',
+          username: platformUserId.startsWith('@') ? platformUserId.slice(1) : '',
           firstName: 'Суперадмин (.env)',
           phone: '',
           role: 'admin',
@@ -423,7 +431,11 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
     async revokeStaffAccess({ platform, platformUserId }) {
       const normPlatform = String(platform).toLowerCase();
       const normId = String(platformUserId).trim();
-      if (isSuperAdminId(adminIds, normPlatform, normId)) {
+      const existing = await sql.get(
+        `SELECT username FROM users WHERE platform = ? AND platform_user_id = ?`,
+        [normPlatform, normId],
+      );
+      if (isSuperAdminId(adminIds, normPlatform, normId, existing?.username || '')) {
         throw new Error('Cannot revoke access of a superadmin configured in ADMIN_IDS');
       }
       await sql.run(
