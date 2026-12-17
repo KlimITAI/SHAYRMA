@@ -45,6 +45,7 @@ export async function createServerApp({
   const botHandler = createBotUpdateHandler({ db, config, orderService, versionResolver, fetchFn });
 
   const app = express();
+  app.set('trust proxy', 1);
   app.use(cors({ origin: true }));
   app.use(express.json({ limit: '2mb' }));
   app.use(attachAuthContext(db, config));

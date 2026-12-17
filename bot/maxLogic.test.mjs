@@ -3,26 +3,20 @@ import assert from 'node:assert/strict';
 import { buildMaxWelcomePayload, extractMaxReplyTarget } from './maxLogic.mjs';
 
 describe('maxLogic', () => {
-  it('builds welcome message with MAX open_app button and optional direct link row', () => {
+  it('builds welcome message with single MAX open_app inline button', () => {
     const payload = buildMaxWelcomePayload('lyubo_shaurma_bot', '12345', {
       contactId: 640032598,
-      fallbackLinkUrl: 'https://klimitai.github.io/SHAYRMA/?api=https://example.loca.lt',
     });
     assert.match(payload.text, /Любо-Шаурма/);
     assert.equal(payload.attachments[0].type, 'inline_keyboard');
     const buttons = payload.attachments[0].payload.buttons;
-    assert.equal(buttons.length, 2);
+    assert.equal(buttons.length, 1);
     assert.deepEqual(buttons[0][0], {
       type: 'open_app',
       text: 'Открыть меню и заказать',
       web_app: 'lyubo_shaurma_bot',
       contact_id: 640032598,
     });
-    assert.equal(buttons[1][0].type, 'link');
-    assert.equal(
-      buttons[1][0].url,
-      'https://klimitai.github.io/SHAYRMA/?api=https%3A%2F%2Fexample.loca.lt&v=12345',
-    );
   });
 
   it('extracts target from bot_started update', () => {

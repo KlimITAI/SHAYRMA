@@ -154,10 +154,7 @@ export function createBotUpdateHandler({
       const openAppRes = await sendMax(
         'POST',
         `/messages?${query}`,
-        buildMaxWelcomePayload(appTarget, versionTag, {
-          contactId,
-          fallbackLinkUrl: config.miniAppUrl,
-        }),
+        buildMaxWelcomePayload(appTarget, versionTag, { contactId }),
       );
       console.log(
         `MAX update=${update.update_type} user=${userObj?.user_id || target.chatId} open_app_status=${openAppRes.status}`,

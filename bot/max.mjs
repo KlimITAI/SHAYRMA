@@ -84,7 +84,7 @@ async function pollMaxUpdates({ appTarget, contactId }) {
         await maxCall(
           'POST',
           `/messages?${query}`,
-          buildMaxWelcomePayload(appTarget, '', { contactId, fallbackLinkUrl: MINI_APP_URL }),
+          buildMaxWelcomePayload(appTarget, '', { contactId }),
         );
       }
     } catch (error) {
