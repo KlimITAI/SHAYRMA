@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { AddonItem, CartDrinkLine, CartShawarmaLine, ShawarmaItem } from '../types/menu';
+import type {
+  AddonItem,
+  CartDrinkLine,
+  CartShawarmaLine,
+  ShawarmaItem,
+  ShopSchedule,
+} from '../types/menu';
 import {
   buildCartItemKey,
   calculateCartSummary,
@@ -9,6 +15,7 @@ import {
   formatPhoneDisplay,
   formatPriceRub,
   getAddonsForShawarma,
+  getShopScheduleDisplay,
   isValidPhoneNumber,
   pluralizePositions,
 } from './menuLogic';
@@ -117,5 +124,38 @@ describe('menuLogic', () => {
     expect(pluralizePositions(5)).toBe('5 позиций');
     expect(pluralizePositions(11)).toBe('11 позиций');
     expect(pluralizePositions(21)).toBe('21 позиция');
+  });
+
+  it('formats shop schedule hours as 10:00–20:40 without wait-time confusion', () => {
+    const fallback = getShopScheduleDisplay(null);
+    expect(fallback.acceptingOnline).toBe(true);
+    expect(fallback.headerStatusText).toBe('Работаем с 10:00 до 20:40');
+    expect(fallback.headerStatusText).not.toContain('мин');
+    expect(fallback.aboutHoursText).toContain('с 10:00 до 20:40');
+    expect(fallback.footerHoursText).toContain('с 10:00 до 20:40');
+
+    const openSchedule: ShopSchedule = {
+      dateStr: '2026-12-17',
+      currentTimeLabel: '16:40',
+      openLabel: '10:00',
+      closeLabel: '21:00',
+      cutoffLabel: '20:40',
+      cutoffMinutes: 20,
+      isOpenForBusiness: true,
+      isAcceptingOnlineOrders: true,
+      blockedReason: null,
+    };
+    const openDisplay = getShopScheduleDisplay(openSchedule);
+    expect(openDisplay.acceptingOnline).toBe(true);
+    expect(openDisplay.headerStatusText).toBe('Работаем с 10:00 до 20:40');
+
+    const closedDisplay = getShopScheduleDisplay({
+      ...openSchedule,
+      currentTimeLabel: '20:45',
+      isAcceptingOnlineOrders: false,
+      blockedReason: 'Онлайн-заказы закрыты',
+    });
+    expect(closedDisplay.acceptingOnline).toBe(false);
+    expect(closedDisplay.headerStatusText).toBe('Заказы с 10:00 до 20:40');
   });
 });

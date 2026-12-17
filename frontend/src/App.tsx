@@ -47,6 +47,7 @@ import type {
 } from './types/menu';
 import { APP_VERSION, checkAndReloadIfStale } from './utils/appVersion';
 import { playKitchenOrderChime } from './utils/kitchenAudio';
+import { getShopScheduleDisplay } from './utils/menuLogic';
 import {
   ensureMiniAppSdkReady,
   getPlatformAuthPayload,
@@ -267,6 +268,7 @@ function AppShell({
 
   const role = authUser?.role || 'guest';
   const waitMinutes: ReadyTimeMinutes = settings?.waitMinutes || 15;
+  const scheduleDisplay = getShopScheduleDisplay(schedule);
   const isInsideMessenger = platform === 'telegram' || platform === 'max';
   const isStaffWorkspace = activeView !== 'storefront';
 
@@ -398,7 +400,6 @@ function AppShell({
           role={role}
           activeView={activeView}
           schedule={schedule}
-          waitMinutes={waitMinutes}
           onSelectView={setActiveView}
           onOpenAbout={() => setIsAboutOpen(true)}
           onOpenCart={() => setIsCartOpen(true)}
@@ -427,7 +428,7 @@ function AppShell({
             </main>
 
             <footer className="border-t border-white/[0.06] px-4 py-4 text-center text-[12px] text-[#9B9184]">
-              <div>Любо-Шаурма • Ежедневно с 10:00 до 21:00</div>
+              <div>{scheduleDisplay.footerHoursText}</div>
               <div className="mt-1 text-[#B9B0A4]">{SPOT_ADDRESS.short}</div>
               {backendOnline && role === 'guest' ? (
                 <button
@@ -537,6 +538,7 @@ function AppShell({
         <Suspense fallback={null}>
           <AboutSpotModal
             isOpen={isAboutOpen}
+            schedule={schedule}
             onClose={closeAbout}
             onGoToMenu={scrollToMenu}
           />

@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import logoPopoutImg from '../assets/logo-popout.png';
 import { SPOT_ADDRESS, SPOT_SLIDES } from '../data/menu';
+import type { ShopSchedule } from '../types/menu';
+import { getShopScheduleDisplay } from '../utils/menuLogic';
 
 const SLIDE_DRIFT_CLASSES = [
   'animate-drift-a',
@@ -21,22 +23,31 @@ const SLIDE_DRIFT_CLASSES = [
 
 interface AboutSpotModalProps {
   isOpen: boolean;
+  schedule?: ShopSchedule | null;
   onClose: () => void;
   onGoToMenu: () => void;
 }
 
-export function AboutSpotModal({ isOpen, onClose, onGoToMenu }: AboutSpotModalProps) {
+export function AboutSpotModal({
+  isOpen,
+  schedule = null,
+  onClose,
+  onGoToMenu,
+}: AboutSpotModalProps) {
   if (!isOpen) return null;
-  return <AboutSpotModalBody onClose={onClose} onGoToMenu={onGoToMenu} />;
+  return <AboutSpotModalBody schedule={schedule} onClose={onClose} onGoToMenu={onGoToMenu} />;
 }
 
 function AboutSpotModalBody({
+  schedule,
   onClose,
   onGoToMenu,
 }: {
+  schedule: ShopSchedule | null;
   onClose: () => void;
   onGoToMenu: () => void;
 }) {
+  const scheduleDisplay = getShopScheduleDisplay(schedule);
   const [activeSlide, setActiveSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(() => {
     if (typeof window !== 'undefined' && window.matchMedia) {
@@ -184,8 +195,8 @@ function AboutSpotModalBody({
                   Любо-Шаурма
                 </div>
                 <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[#E5A93C] tabular-nums">
-                  <Clock className="h-3 w-3" aria-hidden="true" />
-                  <span>Ежедневно 10:00 – 21:00</span>
+                  <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{scheduleDisplay.aboutHoursText}</span>
                 </div>
               </div>
             </div>

@@ -4,7 +4,40 @@ import type {
   CartShawarmaLine,
   FlavorCategoryId,
   ShawarmaItem,
+  ShopSchedule,
 } from '../types/menu';
+
+export interface ShopScheduleDisplay {
+  acceptingOnline: boolean;
+  openLabel: string;
+  cutoffLabel: string;
+  closeLabel: string;
+  headerStatusText: string;
+  aboutHoursText: string;
+  footerHoursText: string;
+}
+
+/**
+ * Formats shop operating & online-ordering hours consistently across Header, About modal, and footer.
+ */
+export function getShopScheduleDisplay(schedule: ShopSchedule | null): ShopScheduleDisplay {
+  const openLabel = schedule?.openLabel || '10:00';
+  const cutoffLabel = schedule?.cutoffLabel || '20:40';
+  const closeLabel = schedule?.closeLabel || '21:00';
+  const acceptingOnline = schedule ? schedule.isAcceptingOnlineOrders : true;
+
+  return {
+    acceptingOnline,
+    openLabel,
+    cutoffLabel,
+    closeLabel,
+    headerStatusText: acceptingOnline
+      ? `Работаем с ${openLabel} до ${cutoffLabel}`
+      : `Заказы с ${openLabel} до ${cutoffLabel}`,
+    aboutHoursText: `Ежедневно с ${openLabel} до ${cutoffLabel} · зал до ${closeLabel}`,
+    footerHoursText: `Любо-Шаурма • Ежедневно с ${openLabel} до ${cutoffLabel} · зал до ${closeLabel}`,
+  };
+}
 
 export interface CartSummary {
   totalPriceRub: number;

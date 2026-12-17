@@ -1,6 +1,7 @@
 import { ChevronRight, ClipboardList, Flame, Shield, ShoppingBag, Store } from 'lucide-react';
 import logoPopoutImg from '../assets/logo-popout.png';
 import type { ShopSchedule, UserRole } from '../types/menu';
+import { getShopScheduleDisplay } from '../utils/menuLogic';
 
 export type ActiveAppView = 'storefront' | 'kitchen' | 'admin';
 
@@ -10,7 +11,6 @@ interface HeaderProps {
   role: UserRole;
   activeView: ActiveAppView;
   schedule: ShopSchedule | null;
-  waitMinutes: number;
   onSelectView: (view: ActiveAppView) => void;
   onOpenAbout: () => void;
   onOpenCart: () => void;
@@ -23,7 +23,6 @@ export function Header({
   role,
   activeView,
   schedule,
-  waitMinutes,
   onSelectView,
   onOpenAbout,
   onOpenCart,
@@ -31,27 +30,21 @@ export function Header({
 }: HeaderProps) {
   const canSeeKitchen = role === 'cook' || role === 'admin';
   const canSeeAdmin = role === 'admin';
-  const acceptingOnline = schedule ? schedule.isAcceptingOnlineOrders : true;
-  const statusDotClass = acceptingOnline
+  const scheduleDisplay = getShopScheduleDisplay(schedule);
+  const statusDotClass = scheduleDisplay.acceptingOnline
     ? 'bg-emerald-400 animate-pulse'
     : 'bg-amber-400';
 
-  const statusText = schedule
-    ? acceptingOnline
-      ? `Работаем · ~${waitMinutes} мин`
-      : `Онлайн-заказ до ${schedule.cutoffLabel}`
-    : `Работаем • 10:00 – 21:00`;
-
   return (
-    <header className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110]/94 px-4 py-2 backdrop-blur-md sm:rounded-t-[32px]">
+    <header className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110]/94 px-3 py-2 backdrop-blur-md sm:rounded-t-[32px] sm:px-4">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onOpenAbout}
           aria-label="О шаурмичной Любо-Шаурма и фото заведения"
-          className="group flex min-h-[48px] min-w-0 cursor-pointer items-center gap-2.5 rounded-2xl pr-2 text-left transition-colors duration-150 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
+          className="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-2xl pr-1 text-left transition-colors duration-150 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98] sm:gap-2.5 sm:pr-2"
         >
-          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-visible">
+          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-visible sm:h-14 sm:w-14">
             <img
               src={logoPopoutImg}
               alt="Логотип Любо-Шаурма"
@@ -62,7 +55,7 @@ export function Header({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1">
-              <span className="font-display truncate text-[16px] font-extrabold tracking-tight text-[#F7F2EA]">
+              <span className="font-display truncate text-[14.5px] font-extrabold tracking-tight text-[#F7F2EA] sm:text-[16px]">
                 Любо-Шаурма
               </span>
               <ChevronRight
@@ -70,23 +63,23 @@ export function Header({
                 aria-hidden="true"
               />
             </div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[12px] font-medium text-[#B9B0A4]">
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-medium leading-tight text-[#B9B0A4] sm:text-[12px]">
               <span
                 className={`inline-block h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
                 aria-hidden="true"
               />
-              <span className="truncate tabular-nums">{statusText}</span>
+              <span className="tabular-nums">{scheduleDisplay.headerStatusText}</span>
             </div>
           </div>
         </button>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {myOrdersCount > 0 ? (
             <button
               type="button"
               onClick={onOpenMyOrders}
               aria-label={`Мои заказы (${myOrdersCount})`}
-              className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#1C1A18] px-2.5 text-[12px] font-semibold text-[#E5A93C] transition-colors hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
+              className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#1C1A18] px-2 text-[12px] font-semibold text-[#E5A93C] transition-colors hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] sm:gap-1.5 sm:px-2.5"
             >
               <ClipboardList className="h-4 w-4" aria-hidden="true" />
               <span className="hidden xs:inline sm:inline">Заказы</span>
@@ -104,7 +97,7 @@ export function Header({
                 ? `Открыть корзину, товаров: ${cartItemsCount}`
                 : 'Открыть корзину'
             }
-            className="relative inline-flex h-11 min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] px-3 text-[#F7F2EA] transition-colors duration-150 hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.97]"
+            className="relative inline-flex h-11 min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] px-2.5 text-[#F7F2EA] transition-colors duration-150 hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.97] sm:px-3"
           >
             <ShoppingBag className="h-5 w-5" aria-hidden="true" />
             {cartItemsCount > 0 ? (

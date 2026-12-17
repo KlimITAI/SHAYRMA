@@ -12,6 +12,8 @@ describe('botLogic', () => {
     const payload = buildWelcomePayload(12345, 'https://example.trycloudflare.com');
     assert.equal(payload.chat_id, 12345);
     assert.match(payload.text, /Любо-Шаурма/);
+    assert.match(payload.text, /10:00/);
+    assert.match(payload.text, /20:40/);
     assert.match(payload.text, /Ленина, 106\/2/);
     assert.equal(
       payload.reply_markup.inline_keyboard[0][0].web_app.url,
