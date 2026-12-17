@@ -46,13 +46,17 @@ export function AdminMenuRecipesTab({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    const data = await apiClient.getAdminCatalog();
-    setMenuItems(data.menuItems);
-    setAddons(data.addons);
-    setDrinks(data.drinks);
-    setIngredients(data.ingredients);
-    setMenuRecipes(data.menuRecipes);
-    setAddonRecipes(data.addonRecipes);
+    try {
+      const data = await apiClient.getAdminCatalog();
+      setMenuItems(data.menuItems);
+      setAddons(data.addons);
+      setDrinks(data.drinks);
+      setIngredients(data.ingredients);
+      setMenuRecipes(data.menuRecipes);
+      setAddonRecipes(data.addonRecipes);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Не удалось загрузить техкарты и меню');
+    }
   }, []);
 
   useEffect(() => {

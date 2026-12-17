@@ -39,9 +39,11 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
   const [period, setPeriod] = useState<'today' | 'week' | 'all'>('today');
   const [orders, setOrders] = useState<BackendOrder[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const now = new Date();
       let dateFrom: string | undefined;
@@ -57,6 +59,8 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
         dateFrom,
       });
       setOrders(res.orders);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить историю заказов');
     } finally {
       setLoading(false);
     }
@@ -141,6 +145,17 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
       {loading ? (
         <div className="rounded-2xl bg-[#1C1A18] p-6 text-center text-[13px] text-[#9B9184]">
           Загружаем заказы...
+        </div>
+      ) : loadError ? (
+        <div className="rounded-2xl bg-[#1C1A18] p-6 text-center text-[13px] space-y-2.5">
+          <p className="text-[#FF7A80]">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => void loadOrders()}
+            className="cursor-pointer rounded-xl bg-[#C8232C] px-4 py-2 text-[12px] font-bold text-white"
+          >
+            Повторить
+          </button>
         </div>
       ) : orders.length === 0 ? (
         <div className="rounded-2xl bg-[#1C1A18] p-6 text-center text-[13px] text-[#9B9184]">

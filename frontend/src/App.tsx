@@ -211,7 +211,7 @@ function AppShell({
           onDefaultWaitChanged(wait);
         }
       } else if (msg.event === 'catalog:updated') {
-        void refreshBootstrap();
+        void refreshBootstrap().catch(() => undefined);
         setAdminRefreshKey((k) => k + 1);
       } else if (msg.event === 'inventory:updated') {
         setAdminRefreshKey((k) => k + 1);

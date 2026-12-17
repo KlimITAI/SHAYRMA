@@ -12,8 +12,12 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
   const [message, setMessage] = useState<string | null>(null);
 
   const loadStaff = useCallback(async () => {
-    const res = await apiClient.getStaff();
-    setStaff(res.staff);
+    try {
+      const res = await apiClient.getStaff();
+      setStaff(res.staff);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Не удалось загрузить список персонала');
+    }
   }, []);
 
   useEffect(() => {

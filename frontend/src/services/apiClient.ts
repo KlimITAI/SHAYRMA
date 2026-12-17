@@ -101,7 +101,10 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
-    const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+    const timer = globalThis.setTimeout(
+      () => controller.abort(new Error('Превышено время ожидания ответа от сервера')),
+      timeoutMs,
+    );
 
     try {
       const res = await fetch(`${base}${path}`, {
@@ -126,11 +129,14 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
       }
       return data as T;
     } catch (error) {
-      const isAbort = error instanceof Error && error.name === 'AbortError';
+      const callerAborted = Boolean(options.signal?.aborted);
       const isHttp = error instanceof HttpStatusError;
-      if (canRetry && !isAbort && !isHttp && attempt + 1 < maxAttempts) {
+      if (canRetry && !callerAborted && !isHttp && attempt + 1 < maxAttempts) {
         await waitMs(350 * (attempt + 1));
         continue;
+      }
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('Превышено время ожидания ответа от сервера');
       }
       throw error;
     } finally {
