@@ -30,8 +30,31 @@
           .catch(function () {});
       }
     </script>
-    <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="https://st.max.ru/js/max-web-app.js" defer></script>
+    <script>
+      (function () {
+        var search = window.location.search || '';
+        var hash = window.location.hash || '';
+        var ref = document.referrer || '';
+        var isMax =
+          /[?&#](?:WebAppData|WebAppPlatform|platform=max)/i.test(hash + search) ||
+          Boolean(window.WebViewHandler) ||
+          /^https:\/\/[^/]*\.(?:max|oneme)\.ru\//i.test(ref);
+        var script = document.createElement('script');
+        if (isMax) {
+          script.src = 'https://st.max.ru/js/max-web-app.js';
+          script.async = true;
+          script.onload = function () {
+            if (window.WebApp && typeof window.WebApp.ready === 'function') {
+              window.WebApp.ready();
+            }
+          };
+        } else {
+          script.src = 'https://telegram.org/js/telegram-web-app.js';
+          script.async = true;
+        }
+        document.head.appendChild(script);
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

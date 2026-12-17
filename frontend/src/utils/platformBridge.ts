@@ -32,17 +32,53 @@ declare global {
       WebApp?: TelegramWebAppApi;
     };
     WebApp?: MaxWebAppApi;
+    WebViewHandler?: unknown;
+    TelegramWebviewProxy?: unknown;
   }
 }
 
 const MAX_SDK_URL = 'https://st.max.ru/js/max-web-app.js';
+const TELEGRAM_SDK_URL = 'https://telegram.org/js/telegram-web-app.js';
 const WEB_UID_STORAGE_KEY = 'lyubo_web_uid';
+const MAX_REFERRER_RE = /^https:\/\/[^/]*\.(?:max|oneme)\.ru\//i;
 
 function hasMaxHashParams(hash: string): boolean {
   const cleaned = hash.replace(/^#/, '');
   if (!cleaned) return false;
   const params = new URLSearchParams(cleaned);
   return Boolean(params.get('WebAppData') || params.get('WebAppPlatform'));
+}
+
+function hasTelegramHashParams(hash: string): boolean {
+  const cleaned = hash.replace(/^#/, '');
+  if (!cleaned) return false;
+  const params = new URLSearchParams(cleaned);
+  return Boolean(params.get('tgWebAppData') || params.get('tgWebAppPlatform'));
+}
+
+export function extractMaxInitDataFromHash(hash: string): string {
+  const cleaned = hash.replace(/^#/, '');
+  if (!cleaned) return '';
+  try {
+    return new URLSearchParams(cleaned).get('WebAppData') || '';
+  } catch {
+    return '';
+  }
+}
+
+export function isMaxEnvironmentHint(search = '', hash = '', referrer = ''): boolean {
+  const queryPlatform = new URLSearchParams(search).get('platform');
+  if (queryPlatform === 'max') return true;
+  if (hasMaxHashParams(hash)) return true;
+  if (typeof window !== 'undefined' && window.WebViewHandler) return true;
+  return MAX_REFERRER_RE.test(referrer);
+}
+
+export function isTelegramEnvironmentHint(search = '', hash = ''): boolean {
+  const queryPlatform = new URLSearchParams(search).get('platform');
+  if (queryPlatform === 'tg' || queryPlatform === 'telegram') return true;
+  if (hasTelegramHashParams(hash)) return true;
+  return typeof window !== 'undefined' && Boolean(window.TelegramWebviewProxy);
 }
 
 export function detectMiniAppPlatform(
@@ -124,7 +160,7 @@ export function getPlatformAuthPayload(): PlatformAuthPayload {
     const maxApp = window.WebApp;
     return {
       platform: 'max',
-      initData: maxApp?.initData || '',
+      initData: maxApp?.initData || extractMaxInitDataFromHash(window.location.hash),
       webUserId: '',
       firstName: maxApp?.initDataUnsafe?.user?.first_name || 'Гость MAX',
     };
@@ -138,34 +174,52 @@ export function getPlatformAuthPayload(): PlatformAuthPayload {
   };
 }
 
-function loadMaxSdkOnce(): Promise<void> {
+function loadExternalSdkOnce(src: string, isReady: () => boolean): Promise<void> {
   return new Promise((resolve) => {
-    if (typeof document === 'undefined' || window.WebApp) {
+    if (typeof document === 'undefined' || isReady()) {
       resolve();
       return;
     }
 
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${MAX_SDK_URL}"]`);
+    const done = () => resolve();
+    const existing = document.querySelector<HTMLScriptElement>(`script[src="${src}"]`);
     if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => resolve(), { once: true });
-      window.setTimeout(resolve, 1500);
+      existing.addEventListener('load', done, { once: true });
+      existing.addEventListener('error', done, { once: true });
+      window.setTimeout(done, 1500);
       return;
     }
 
     const script = document.createElement('script');
-    script.src = MAX_SDK_URL;
+    script.src = src;
     script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => resolve();
+    script.onload = done;
+    script.onerror = done;
     document.head.appendChild(script);
+    window.setTimeout(done, 1500);
   });
+}
+
+export async function ensureMiniAppSdkReady(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const referrer = typeof document !== 'undefined' ? document.referrer || '' : '';
+  if (isMaxEnvironmentHint(window.location.search, window.location.hash, referrer)) {
+    await loadExternalSdkOnce(MAX_SDK_URL, () => Boolean(window.WebApp));
+    return;
+  }
+  if (isTelegramEnvironmentHint(window.location.search, window.location.hash)) {
+    await loadExternalSdkOnce(TELEGRAM_SDK_URL, () => Boolean(window.Telegram?.WebApp));
+  }
 }
 
 function activateMaxWebApp(): void {
   window.WebApp?.ready?.();
   window.WebApp?.expand?.();
-  window.WebApp?.disableVerticalSwipes?.();
+  try {
+    void Promise.resolve(window.WebApp?.disableVerticalSwipes?.()).catch(() => undefined);
+  } catch {
+    // Ignore unsupported swipe-lock errors in desktop/web MAX clients
+  }
 }
 
 export function initMiniAppEnvironment(): MiniAppPlatform {
@@ -173,12 +227,17 @@ export function initMiniAppEnvironment(): MiniAppPlatform {
     return 'web';
   }
 
-  const platform = detectMiniAppPlatform(
+  const referrer = typeof document !== 'undefined' ? document.referrer || '' : '';
+  const detected = detectMiniAppPlatform(
     window.location.search,
     window.Telegram?.WebApp,
     window.WebApp,
     window.location.hash,
   );
+  const platform =
+    detected === 'web' && isMaxEnvironmentHint(window.location.search, window.location.hash, referrer)
+      ? 'max'
+      : detected;
 
   if (platform === 'telegram') {
     const tg = window.Telegram?.WebApp;
@@ -191,7 +250,7 @@ export function initMiniAppEnvironment(): MiniAppPlatform {
     if (window.WebApp) {
       activateMaxWebApp();
     } else {
-      void loadMaxSdkOnce().then(activateMaxWebApp);
+      void loadExternalSdkOnce(MAX_SDK_URL, () => Boolean(window.WebApp)).then(activateMaxWebApp);
     }
   }
 

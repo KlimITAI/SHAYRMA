@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { detectMiniAppPlatform } from './platformBridge';
+import {
+  detectMiniAppPlatform,
+  extractMaxInitDataFromHash,
+  isMaxEnvironmentHint,
+} from './platformBridge';
 
 describe('platformBridge', () => {
   it('detects telegram from initData or non-unknown platform', () => {
@@ -9,7 +13,7 @@ describe('platformBridge', () => {
     expect(detectMiniAppPlatform('', { initData: '', platform: 'tdesktop' })).toBe('telegram');
   });
 
-  it('detects max from query flag, MAX WebApp fields, or location hash', () => {
+  it('detects max from query flag, MAX WebApp fields, referrer, or location hash', () => {
     expect(detectMiniAppPlatform('?platform=max', { initData: '', platform: 'unknown' })).toBe(
       'max',
     );
@@ -27,6 +31,10 @@ describe('platformBridge', () => {
         '#WebAppData=abc&WebAppPlatform=ios',
       ),
     ).toBe('max');
+    expect(isMaxEnvironmentHint('', '', 'https://web.max.ru/')).toBe(true);
+    expect(extractMaxInitDataFromHash('#WebAppData=user%3D123&WebAppPlatform=desktop')).toBe(
+      'user=123',
+    );
   });
 
   it('falls back to web in regular browser', () => {

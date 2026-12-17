@@ -73,6 +73,8 @@ export function createPublicRoutes({ db, config, orderService, versionResolver =
       username: identity.username,
     });
 
+    console.log(`Auth session: platform=${user.platform} user=${user.platformUserId} role=${user.role}`);
+
     const token = signSessionToken(
       {
         userId: user.id,

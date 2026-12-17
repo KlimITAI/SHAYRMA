@@ -151,9 +151,12 @@ export function createBotUpdateHandler({
         `/messages?${query}`,
         buildMaxWelcomePayload(appTarget || config.maxBotUsername || config.miniAppUrl, versionTag),
       );
+      console.log(
+        `MAX update=${update.update_type} user=${userObj?.user_id || target.chatId} open_app_status=${openAppRes.status}`,
+      );
       if (!openAppRes.ok && config.miniAppUrl) {
         const fallbackUrl = appendVersionParam(config.miniAppUrl, versionTag);
-        await sendMax('POST', `/messages?${query}`, {
+        const linkRes = await sendMax('POST', `/messages?${query}`, {
           text: WELCOME_TEXT,
           attachments: [
             {
@@ -164,6 +167,7 @@ export function createBotUpdateHandler({
             },
           ],
         });
+        console.log(`MAX fallback link_status=${linkRes.status}`);
       }
     },
   };

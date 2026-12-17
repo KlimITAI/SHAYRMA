@@ -47,7 +47,11 @@ import type {
 } from './types/menu';
 import { APP_VERSION, checkAndReloadIfStale } from './utils/appVersion';
 import { playKitchenOrderChime } from './utils/kitchenAudio';
-import { getPlatformAuthPayload, initMiniAppEnvironment } from './utils/platformBridge';
+import {
+  ensureMiniAppSdkReady,
+  getPlatformAuthPayload,
+  initMiniAppEnvironment,
+} from './utils/platformBridge';
 
 function AppShell({
   onDefaultWaitChanged,
@@ -137,11 +141,16 @@ function AppShell({
 
   useEffect(() => {
     let active = true;
-    const detected = initMiniAppEnvironment();
-    setPlatform(detected);
+    initMiniAppEnvironment();
 
     void (async () => {
       try {
+        await ensureMiniAppSdkReady();
+        if (!active) return;
+
+        const detected = initMiniAppEnvironment();
+        setPlatform(detected);
+
         const reloading = await runVersionCheck();
         if (!active || reloading) return;
 
