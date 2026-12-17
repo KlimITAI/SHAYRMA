@@ -931,7 +931,6 @@ function AppShell({
                   );
                   setOrdersRefreshKey((k) => k + 1);
                 }}
-                onCreateFakeTestOrder={handleFakeTestOrder}
                 onAcceptOrder={async (id) => {
                   const res = await apiClient.acceptOrder(id);
                   setKitchenOrders((prev) => prev.map((o) => (o.id === id ? res.order : o)));

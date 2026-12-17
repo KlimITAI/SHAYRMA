@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp, MinusCircle, PackagePlus, Sunrise } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  MinusCircle,
+  PackagePlus,
+  SlidersHorizontal,
+  Sunrise,
+} from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import type { EveningReport, IngredientStock } from '../../types/menu';
 import {
@@ -33,6 +41,7 @@ export function AdminInventoryTab({
   const [closingPrevDate, setClosingPrevDate] = useState<string | null>(null);
 
   const [isShiftOpenExpanded, setIsShiftOpenExpanded] = useState(false);
+  const [showThresholds, setShowThresholds] = useState(false);
   const [shiftOpenDirty, setShiftOpenDirty] = useState(false);
   const [shiftOpenDraft, setShiftOpenDraft] = useState<
     Record<string, { amount: string; unit: 'g' | 'kg' | 'pcs' }>
@@ -511,13 +520,29 @@ export function AdminInventoryTab({
         {feedback ? <p className="text-[12.5px] font-semibold text-[#E5A93C]">{feedback}</p> : null}
       </form>
 
-      {/* Live stock levels with progress bars + configurable thresholds */}
-      <section className="rounded-2xl bg-[#1C1A18] p-4 space-y-3">
+      {/* Live stock levels with progress bars + optional thresholds/cost editor */}
+      <section className="rounded-2xl border border-white/[0.06] bg-[#1C1A18] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-[15px] font-extrabold text-[#F7F2EA]">
-            Текущие остатки в реальном времени ({report.shiftDate})
-          </h2>
-          <span className="text-[11.5px] text-[#9B9184]">Зелёный: норма · Жёлтый: мало · Красный: крит.</span>
+          <div>
+            <h2 className="font-display text-[15px] font-extrabold text-[#F7F2EA]">
+              Остатки на складе ({report.shiftDate})
+            </h2>
+            <p className="text-[11.5px] text-[#9B9184]">Зелёный: норма · Жёлтый: мало · Красный: критично</p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowThresholds((v) => !v)}
+            aria-expanded={showThresholds}
+            className={
+              showThresholds
+                ? 'inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#E5A93C] px-3 text-[12px] font-extrabold text-[#121110]'
+                : 'inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3 text-[12px] font-semibold text-[#E5DDD2] hover:bg-[#24211E]'
+            }
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{showThresholds ? 'Скрыть пороги и цены' : 'Пороги и цены закупки'}</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
@@ -540,8 +565,8 @@ export function AdminInventoryTab({
             return (
               <div key={ing.id} className="rounded-xl bg-[#141210] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[13px] font-bold text-[#F7F2EA]">{ing.name}</span>
-                  <span className={`shrink-0 text-[12.5px] font-extrabold tabular-nums ${badgeClass}`}>
+                  <span className="truncate text-[13.5px] font-bold text-[#F7F2EA]">{ing.name}</span>
+                  <span className={`shrink-0 text-[13px] font-extrabold tabular-nums ${badgeClass}`}>
                     {formatStockQuantity(ing.currentGrams, ing.unit, ing.pieceWeightGrams)}
                   </span>
                 </div>
@@ -550,56 +575,58 @@ export function AdminInventoryTab({
                   <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#9B9184]">
-                  <div className="flex items-center gap-2">
-                    <span>Порог (г):</span>
-                    <input
-                      type="number"
-                      min={0}
-                      value={thresholdDraft[ing.id] ?? String(ing.warningGrams)}
-                      onChange={(e) => {
-                        setThresholdDraft((prev) => ({ ...prev, [ing.id]: e.target.value }));
-                        setIngSaveState((prev) => ({ ...prev, [ing.id]: 'dirty' }));
-                      }}
-                      onBlur={(e) => {
-                        const val = Math.max(0, Math.round(Number(e.target.value)));
-                        void persistIngredientSettings(ing, val, undefined);
-                      }}
-                      aria-label={`Порог ${ing.name}`}
-                      className="w-18 rounded-lg bg-[#1C1A18] px-2 py-1 text-right text-[12px] font-bold text-[#E5DDD2] tabular-nums"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span>₽/кг:</span>
-                    <input
-                      type="number"
-                      min={0}
-                      value={costDraft[ing.id] ?? String(ing.costPriceRubPerKg ?? 0)}
-                      onChange={(e) => {
-                        setCostDraft((prev) => ({ ...prev, [ing.id]: e.target.value }));
-                        setIngSaveState((prev) => ({ ...prev, [ing.id]: 'dirty' }));
-                      }}
-                      onBlur={(e) => {
-                        const val = Math.max(0, Math.round(Number(e.target.value)));
-                        void persistIngredientSettings(ing, undefined, val);
-                      }}
-                      aria-label={`Закупка ₽/кг ${ing.name}`}
-                      className="w-16 rounded-lg bg-[#1C1A18] px-2 py-1 text-right text-[12px] font-bold text-[#E5A93C] tabular-nums"
-                    />
-                  </div>
-                </div>
-                {ingSaveState[ing.id] ? (
-                  <div className="text-right text-[10.5px] font-semibold">
-                    {ingSaveState[ing.id] === 'saving' ? (
-                      <span className="text-[#E5A93C]">Сохраняем...</span>
-                    ) : ingSaveState[ing.id] === 'saved' ? (
-                      <span className="text-emerald-400">Сохранено</span>
-                    ) : ingSaveState[ing.id] === 'error' ? (
-                      <span className="text-[#FF7A80]">Не сохранено — проверьте сеть</span>
-                    ) : (
-                      <span className="text-[#9B9184]">Есть несохранённые изменения</span>
-                    )}
-                  </div>
+                {showThresholds ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11.5px] text-[#9B9184]">
+                      <div className="flex items-center gap-1.5">
+                        <span>Мин. порог (г):</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={thresholdDraft[ing.id] ?? String(ing.warningGrams)}
+                          onChange={(e) => {
+                            setThresholdDraft((prev) => ({ ...prev, [ing.id]: e.target.value }));
+                            setIngSaveState((prev) => ({ ...prev, [ing.id]: 'dirty' }));
+                          }}
+                          aria-label={`Порог ${ing.name}`}
+                          className="w-18 rounded-lg bg-[#1C1A18] px-2 py-1.5 text-right text-[12px] font-bold text-[#E5DDD2] tabular-nums"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span>₽/кг:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={costDraft[ing.id] ?? String(ing.costPriceRubPerKg ?? 0)}
+                          onChange={(e) => {
+                            setCostDraft((prev) => ({ ...prev, [ing.id]: e.target.value }));
+                            setIngSaveState((prev) => ({ ...prev, [ing.id]: 'dirty' }));
+                          }}
+                          aria-label={`Закупка ₽/кг ${ing.name}`}
+                          className="w-16 rounded-lg bg-[#1C1A18] px-2 py-1.5 text-right text-[12px] font-bold text-[#E5A93C] tabular-nums"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={ingSaveState[ing.id] === 'saving'}
+                        onClick={() => void persistIngredientSettings(ing)}
+                        className="min-h-[32px] cursor-pointer rounded-lg bg-[#262320] px-2.5 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
+                      >
+                        {ingSaveState[ing.id] === 'saving' ? '...' : 'Сохранить'}
+                      </button>
+                    </div>
+                    {ingSaveState[ing.id] ? (
+                      <div className="text-right text-[11px] font-semibold">
+                        {ingSaveState[ing.id] === 'saved' ? (
+                          <span className="text-emerald-400">Сохранено</span>
+                        ) : ingSaveState[ing.id] === 'error' ? (
+                          <span className="text-[#FF7A80]">Ошибка сохранения</span>
+                        ) : ingSaveState[ing.id] === 'dirty' ? (
+                          <span className="text-[#E5A93C]">Нажмите «Сохранить»</span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </>
                 ) : null}
               </div>
             );

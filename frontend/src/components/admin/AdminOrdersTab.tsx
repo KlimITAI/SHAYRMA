@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Ban, CheckCircle2, RefreshCw, Search, ShieldOff } from 'lucide-react';
+import { Ban, CheckCircle2, Phone, RefreshCw, Search, ShieldOff } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
-import type { BackendOrder, OrderSource, OrderStatus, PaymentMethod, ShopSettings } from '../../types/menu';
+import type { BackendOrder, OrderSource, OrderStatus, PaymentMethod } from '../../types/menu';
 import { formatPriceRub } from '../../utils/menuLogic';
 
 const STATUS_FILTERS: Array<{ id: string; label: string }> = [
   { id: 'all', label: 'Все' },
-  { id: 'active', label: 'Активные' },
+  { id: 'active', label: 'В работе' },
   { id: 'ready', label: 'Готовые' },
   { id: 'issued', label: 'Выданные' },
   { id: 'cancelled', label: 'Отменённые' },
@@ -17,7 +17,7 @@ const SOURCE_FILTERS: Array<{ id: string; label: string }> = [
   { id: 'telegram', label: 'Telegram' },
   { id: 'max', label: 'MAX' },
   { id: 'web', label: 'Сайт' },
-  { id: 'window', label: 'Окно' },
+  { id: 'window', label: 'С окна' },
 ];
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
@@ -32,26 +32,18 @@ const SOURCE_LABELS: Record<OrderSource, string> = {
   telegram: 'Telegram',
   max: 'MAX',
   web: 'Сайт',
-  window: 'Окно',
+  window: 'С окна',
 };
 
 const PAYMENT_LABELS: Record<PaymentMethod, string> = {
-  cash: 'Наличные',
+  cash: 'Нал',
   transfer: 'Перевод',
   card: 'Карта',
 };
 
 const PAGE_LIMIT = 25;
 
-export function AdminOrdersTab({
-  refreshKey,
-  settings = null,
-  onSettingsUpdated,
-}: {
-  refreshKey: number;
-  settings?: ShopSettings | null;
-  onSettingsUpdated?: (next: ShopSettings) => void;
-}) {
+export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [period, setPeriod] = useState<'today' | 'week' | 'all'>('today');
@@ -64,17 +56,7 @@ export function AdminOrdersTab({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [blockingOrderId, setBlockingOrderId] = useState<number | null>(null);
   const [blockReasonDraft, setBlockReasonDraft] = useState('');
-  const [blockFeedback, setBlockFeedback] = useState<string | null>(null);
-  const [thresholdDraft, setThresholdDraft] = useState(() =>
-    String(settings?.largeOrderThresholdRub ?? 3000),
-  );
-  const [savingThreshold, setSavingThreshold] = useState(false);
-
-  useEffect(() => {
-    if (settings?.largeOrderThresholdRub !== undefined) {
-      setThresholdDraft(String(settings.largeOrderThresholdRub));
-    }
-  }, [settings?.largeOrderThresholdRub]);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -145,8 +127,8 @@ export function AdminOrdersTab({
   }, [loadOrders, refreshKey]);
 
   return (
-    <div className="space-y-4">
-      <div className="rounded-2xl bg-[#1C1A18] p-3.5 space-y-3">
+    <div className="space-y-3.5">
+      <div className="rounded-2xl border border-white/[0.06] bg-[#1C1A18] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex gap-1.5">
             {(
@@ -162,8 +144,8 @@ export function AdminOrdersTab({
                 onClick={() => setPeriod(id)}
                 className={
                   period === id
-                    ? 'cursor-pointer rounded-xl bg-[#E5A93C] px-3 py-1.5 text-[12px] font-extrabold text-[#121110]'
-                    : 'cursor-pointer rounded-xl bg-[#141210] px-3 py-1.5 text-[12px] font-semibold text-[#B9B0A4]'
+                    ? 'min-h-[36px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[12px] font-extrabold text-[#121110]'
+                    : 'min-h-[36px] cursor-pointer rounded-xl bg-[#141210] px-3 text-[12px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
                 }
               >
                 {label}
@@ -174,106 +156,65 @@ export function AdminOrdersTab({
           <button
             type="button"
             onClick={() => void loadOrders()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 py-1.5 text-[12px] font-semibold text-[#F7F2EA]"
+            className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-[#F7F2EA] hover:bg-[#322E2A]"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Обновить</span>
           </button>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {STATUS_FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setStatusFilter(f.id)}
-              className={
-                statusFilter === f.id
-                  ? 'cursor-pointer rounded-full bg-[#C8232C] px-3 py-1 text-[12px] font-bold text-white'
-                  : 'cursor-pointer rounded-full bg-[#141210] px-3 py-1 text-[12px] text-[#B9B0A4]'
-              }
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {SOURCE_FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setSourceFilter(f.id)}
-              className={
-                sourceFilter === f.id
-                  ? 'cursor-pointer rounded-full bg-white/15 px-3 py-1 text-[12px] font-bold text-white'
-                  : 'cursor-pointer rounded-full bg-[#141210] px-3 py-1 text-[12px] text-[#9B9184]'
-              }
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[200px]">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+          <div className="relative sm:col-span-6">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9B9184]"
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9B9184]"
               aria-hidden="true"
             />
             <input
               type="search"
               value={searchDraft}
               onChange={(e) => setSearchDraft(e.target.value)}
-              placeholder="Поиск по № заказа, телефону, имени или блюду..."
+              placeholder="№ заказа, телефон, имя или блюдо..."
               aria-label="Поиск заказов"
-              className="min-h-[38px] w-full rounded-xl bg-[#141210] pl-8 pr-3 text-[12.5px] text-white placeholder-[#70675D]"
+              className="min-h-[40px] w-full rounded-xl bg-[#141210] pl-9 pr-3 text-[13px] text-white placeholder-[#70675D]"
             />
           </div>
-          {!loading && !loadError ? (
-            <span className="text-[11.5px] font-semibold text-[#9B9184] tabular-nums">
-              Показано {orders.length} из {totalCount}
-            </span>
-          ) : null}
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Статус заказа"
+            className="min-h-[40px] rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-white sm:col-span-3"
+          >
+            {STATUS_FILTERS.map((f) => (
+              <option key={f.id} value={f.id}>
+                Статус: {f.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            aria-label="Канал заказа"
+            className="min-h-[40px] rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-white sm:col-span-3"
+          >
+            {SOURCE_FILTERS.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.label}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5 text-[12px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="large-order-threshold" className="font-semibold text-[#B9B0A4]">
-              Метка крупного заказа от (₽):
-            </label>
-            <input
-              id="large-order-threshold"
-              type="number"
-              min={0}
-              max={100000}
-              step={100}
-              value={thresholdDraft}
-              onChange={(e) => setThresholdDraft(e.target.value)}
-              className="min-h-[34px] w-24 rounded-lg bg-[#141210] px-2.5 text-[12.5px] font-bold text-white tabular-nums"
-            />
-            <button
-              type="button"
-              disabled={savingThreshold}
-              onClick={async () => {
-                setSavingThreshold(true);
-                setBlockFeedback(null);
-                try {
-                  const res = await apiClient.setLargeOrderThreshold(Number(thresholdDraft) || 3000);
-                  onSettingsUpdated?.(res.settings);
-                  setBlockFeedback(`Порог крупного заказа обновлён: ${res.largeOrderThresholdRub} ₽`);
-                } catch (err) {
-                  setBlockFeedback(err instanceof Error ? err.message : 'Не удалось сохранить порог');
-                } finally {
-                  setSavingThreshold(false);
-                }
-              }}
-              className="min-h-[34px] cursor-pointer rounded-lg bg-[#262320] px-2.5 text-[12px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
-            >
-              Сохранить
-            </button>
-          </div>
-          {blockFeedback ? <span className="font-semibold text-[#E5A93C]">{blockFeedback}</span> : null}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#9B9184]">
+          {!loading && !loadError ? (
+            <span className="tabular-nums">
+              Показано {orders.length} из {totalCount}
+            </span>
+          ) : (
+            <span />
+          )}
+          {actionMessage ? <span className="font-semibold text-[#E5A93C]">{actionMessage}</span> : null}
         </div>
       </div>
 
@@ -287,7 +228,7 @@ export function AdminOrdersTab({
           <button
             type="button"
             onClick={() => void loadOrders()}
-            className="cursor-pointer rounded-xl bg-[#C8232C] px-4 py-2 text-[12px] font-bold text-white"
+            className="cursor-pointer rounded-xl bg-[#C8232C] px-4 py-2 text-[12.5px] font-bold text-white"
           >
             Повторить
           </button>
@@ -298,141 +239,152 @@ export function AdminOrdersTab({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {orders.map((order) => (
-            <div key={order.id} className="rounded-2xl bg-[#1C1A18] p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-[16px] font-black text-white tabular-nums">
-                    #{order.orderNumber}
-                  </span>
-                  <span className="rounded-md bg-[#262320] px-2 py-0.5 text-[11px] font-bold text-[#E5A93C]">
-                    {SOURCE_LABELS[order.source]}
-                  </span>
-                  <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-semibold text-[#E5DDD2]">
-                    {STATUS_LABELS[order.status]}
-                  </span>
-                  {order.paymentMethod ? (
-                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                      {PAYMENT_LABELS[order.paymentMethod]}
+          {orders.map((order) => {
+            const telDigits = String(order.phone || '').replace(/[^\d+]/g, '');
+            return (
+              <div key={order.id} className="rounded-2xl border border-white/[0.05] bg-[#1C1A18] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-display text-[16px] font-black text-white tabular-nums">
+                      #{order.orderNumber}
                     </span>
-                  ) : null}
+                    <span className="rounded-md bg-[#262320] px-2 py-0.5 text-[11px] font-bold text-[#E5A93C]">
+                      {SOURCE_LABELS[order.source]}
+                    </span>
+                    <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-semibold text-[#E5DDD2]">
+                      {STATUS_LABELS[order.status]}
+                    </span>
+                    {order.paymentMethod ? (
+                      <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                        {PAYMENT_LABELS[order.paymentMethod]}
+                      </span>
+                    ) : null}
+                    {order.customerIsBlocked ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-[#C8232C]/25 px-1.5 py-0.5 text-[11px] font-bold text-[#FF7A80]">
+                        <Ban className="h-3 w-3" aria-hidden="true" />
+                        В чёрном списке
+                      </span>
+                    ) : null}
+                  </div>
+                  <span className="font-display text-[16px] font-extrabold text-[#F7F2EA] tabular-nums">
+                    {formatPriceRub(order.totalPriceRub)}
+                  </span>
                 </div>
-                <span className="font-display text-[15px] font-extrabold text-[#F7F2EA] tabular-nums">
-                  {formatPriceRub(order.totalPriceRub)}
-                </span>
-              </div>
 
-              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#9B9184]">
-                <span className="flex flex-wrap items-center gap-2">
-                  <span>
-                    {order.customerName || 'Клиент'}
-                    {order.phone ? ` · ${order.phone}` : ''}
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#9B9184]">
+                  <span className="flex flex-wrap items-center gap-1.5 text-[#E5DDD2]">
+                    <span>{order.customerName || 'Клиент'}</span>
+                    {order.phone && telDigits ? (
+                      <a
+                        href={`tel:${telDigits}`}
+                        className="inline-flex items-center gap-1 font-semibold text-[#E5A93C] underline"
+                      >
+                        <Phone className="h-3 w-3" aria-hidden="true" />
+                        <span>{order.phone}</span>
+                      </a>
+                    ) : null}
                   </span>
-                  {order.customerIsBlocked ? (
-                    <span className="inline-flex items-center gap-1 rounded bg-[#C8232C]/25 px-1.5 py-0.5 text-[11px] font-bold text-[#FF7A80]">
-                      <Ban className="h-3 w-3" aria-hidden="true" />
-                      В чёрном списке
-                    </span>
-                  ) : null}
-                </span>
-                <span>{new Date(order.createdAt).toLocaleString('ru-RU')}</span>
-              </div>
+                  <span className="tabular-nums">{new Date(order.createdAt).toLocaleString('ru-RU')}</span>
+                </div>
 
-              <ul className="mt-2 space-y-1 border-t border-white/[0.05] pt-2 text-[12.5px] text-[#CFC6B9]">
-                {order.items.map((line, idx) => (
-                  <li key={idx}>
-                    • {line.name} ×{line.quantity}
-                    {line.addons.length > 0 ? ` (+ ${line.addons.map((a) => a.name).join(', ')})` : ''}
-                    {line.removedIngredients.length > 0 ? ` [${line.removedIngredients.join(', ')}]` : ''}
-                  </li>
-                ))}
-              </ul>
+                <ul className="mt-2 space-y-1 border-t border-white/[0.05] pt-2 text-[12.5px] text-[#CFC6B9]">
+                  {order.items.map((line, idx) => (
+                    <li key={idx}>
+                      • {line.name} ×{line.quantity}
+                      {line.addons.length > 0 ? ` (+ ${line.addons.map((a) => a.name).join(', ')})` : ''}
+                      {line.removedIngredients.length > 0 ? ` [${line.removedIngredients.join(', ')}]` : ''}
+                    </li>
+                  ))}
+                </ul>
 
-              {order.source !== 'window' && order.platformUserId ? (
-                <div className="mt-2.5 border-t border-white/[0.05] pt-2">
-                  {order.customerIsBlocked ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setBlockFeedback(null);
-                        try {
-                          await apiClient.setCustomerBlocked(order.platform, order.platformUserId, {
-                            blocked: false,
-                          });
-                          setBlockFeedback(`Клиент ${order.customerName || order.platformUserId} разблокирован`);
-                          await loadOrders();
-                        } catch (err) {
-                          setBlockFeedback(err instanceof Error ? err.message : 'Ошибка разблокировки');
-                        }
-                      }}
-                      className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-lg bg-emerald-600/20 px-2.5 text-[11.5px] font-bold text-emerald-300"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Разблокировать клиента</span>
-                    </button>
-                  ) : blockingOrderId === order.id ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        maxLength={140}
-                        value={blockReasonDraft}
-                        onChange={(e) => setBlockReasonDraft(e.target.value)}
-                        placeholder="Причина (например: не забрал заказ)"
-                        className="min-h-[32px] flex-1 min-w-[160px] rounded-lg bg-[#141210] px-2.5 text-[12px] text-white placeholder-[#70675D]"
-                      />
+                {order.source !== 'window' && order.platformUserId ? (
+                  <div className="mt-2.5 border-t border-white/[0.05] pt-2">
+                    {order.customerIsBlocked ? (
                       <button
                         type="button"
                         onClick={async () => {
-                          setBlockFeedback(null);
+                          setActionMessage(null);
                           try {
                             await apiClient.setCustomerBlocked(order.platform, order.platformUserId, {
-                              blocked: true,
-                              reason: blockReasonDraft,
+                              blocked: false,
                             });
-                            setBlockingOrderId(null);
-                            setBlockReasonDraft('');
-                            setBlockFeedback(`Клиент ${order.customerName || order.platformUserId} добавлен в чёрный список`);
+                            setActionMessage(`Клиент ${order.customerName || order.platformUserId} разблокирован`);
                             await loadOrders();
                           } catch (err) {
-                            setBlockFeedback(err instanceof Error ? err.message : 'Ошибка блокировки');
+                            setActionMessage(err instanceof Error ? err.message : 'Ошибка разблокировки');
                           }
                         }}
-                        className="min-h-[32px] cursor-pointer rounded-lg bg-[#C8232C] px-2.5 text-[11.5px] font-bold text-white"
+                        className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-lg bg-emerald-600/20 px-2.5 text-[11.5px] font-bold text-emerald-300"
                       >
-                        В чёрный список
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Разблокировать клиента</span>
                       </button>
+                    ) : blockingOrderId === order.id ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          maxLength={140}
+                          value={blockReasonDraft}
+                          onChange={(e) => setBlockReasonDraft(e.target.value)}
+                          placeholder="Причина (например: не забрал заказ)"
+                          className="min-h-[36px] min-w-[160px] flex-1 rounded-lg bg-[#141210] px-2.5 text-[12px] text-white placeholder-[#70675D]"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setActionMessage(null);
+                            try {
+                              await apiClient.setCustomerBlocked(order.platform, order.platformUserId, {
+                                blocked: true,
+                                reason: blockReasonDraft,
+                              });
+                              setBlockingOrderId(null);
+                              setBlockReasonDraft('');
+                              setActionMessage(
+                                `Клиент ${order.customerName || order.platformUserId} добавлен в чёрный список`,
+                              );
+                              await loadOrders();
+                            } catch (err) {
+                              setActionMessage(err instanceof Error ? err.message : 'Ошибка блокировки');
+                            }
+                          }}
+                          className="min-h-[36px] cursor-pointer rounded-lg bg-[#C8232C] px-3 text-[11.5px] font-bold text-white"
+                        >
+                          Подтвердить блок
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBlockingOrderId(null)}
+                          className="min-h-[36px] cursor-pointer rounded-lg bg-[#262320] px-3 text-[11.5px] text-[#E5DDD2]"
+                        >
+                          Отмена
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => setBlockingOrderId(null)}
-                        className="min-h-[32px] cursor-pointer rounded-lg bg-[#262320] px-2.5 text-[11.5px] text-[#E5DDD2]"
+                        onClick={() => {
+                          setBlockingOrderId(order.id);
+                          setBlockReasonDraft('');
+                        }}
+                        className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-lg bg-[#141210] px-2.5 text-[11.5px] font-semibold text-[#9B9184] hover:text-[#FF7A80]"
                       >
-                        Отмена
+                        <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Заблокировать клиента</span>
                       </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBlockingOrderId(order.id);
-                        setBlockReasonDraft('');
-                      }}
-                      className="inline-flex min-h-[30px] cursor-pointer items-center gap-1 rounded-lg bg-[#141210] px-2.5 text-[11.5px] font-semibold text-[#9B9184] hover:text-[#FF7A80]"
-                    >
-                      <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Заблокировать клиента</span>
-                    </button>
-                  )}
-                </div>
-              ) : null}
-            </div>
-          ))}
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
 
           {orders.length < totalCount ? (
             <button
               type="button"
               disabled={loadingMore}
               onClick={() => void loadMoreOrders()}
-              className="w-full min-h-[42px] cursor-pointer rounded-xl bg-[#262320] text-[13px] font-bold text-[#F7F2EA] hover:bg-[#322E2A] disabled:opacity-50"
+              className="w-full min-h-[44px] cursor-pointer rounded-xl bg-[#262320] text-[13px] font-bold text-[#F7F2EA] hover:bg-[#322E2A] disabled:opacity-50"
             >
               {loadingMore ? 'Загружаем...' : `Показать ещё (${totalCount - orders.length})`}
             </button>

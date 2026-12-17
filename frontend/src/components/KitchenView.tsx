@@ -4,9 +4,9 @@ import {
   Ban,
   BellRing,
   BookOpen,
+  Boxes,
   Check,
   Clock,
-  FlaskConical,
   Phone,
   Plus,
   Smartphone,
@@ -59,10 +59,14 @@ interface KitchenViewProps {
   onToggleAudio: () => void;
   onTestAudio: () => Promise<void>;
   onChangeWaitTime: (minutes: ReadyTimeMinutes) => Promise<void>;
-  onSetOnlinePause?: (opts: { minutes?: number | null; indefinite?: boolean; active?: boolean; reason?: string }) => Promise<void>;
+  onSetOnlinePause?: (opts: {
+    minutes?: number | null;
+    indefinite?: boolean;
+    active?: boolean;
+    reason?: string;
+  }) => Promise<void>;
   onToggleStopList: (kind: 'menu' | 'addon' | 'drink', id: string, inStopList: boolean) => Promise<void>;
   onCreateWindowOrder: Parameters<typeof WindowOrderModal>[0]['onCreate'];
-  onCreateFakeTestOrder: () => Promise<void>;
   onAcceptOrder: (id: number) => Promise<void>;
   onDelayOrder: (id: number) => Promise<void>;
   onReadyOrder: (id: number) => Promise<void>;
@@ -73,11 +77,11 @@ const SOURCE_BADGES: Record<OrderSource, { label: string; className: string }> =
   telegram: { label: 'Telegram', className: 'bg-sky-500/20 text-sky-300' },
   max: { label: 'MAX', className: 'bg-violet-500/20 text-violet-300' },
   web: { label: 'Сайт', className: 'bg-emerald-500/20 text-emerald-300' },
-  window: { label: 'Окно', className: 'bg-[#E5A93C]/20 text-[#E5A93C]' },
+  window: { label: 'С окна', className: 'bg-[#E5A93C]/20 text-[#E5A93C]' },
 };
 
 const PAYMENT_LABELS: Record<PaymentMethod, string> = {
-  cash: 'Наличные',
+  cash: 'Нал',
   transfer: 'Перевод',
   card: 'Карта',
 };
@@ -139,7 +143,7 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
     <article
       className={
         isOverdue && order.status === 'pending'
-          ? 'flex flex-col justify-between rounded-2xl border-2 border-[#C8232C] bg-[#1C1A18] p-4 shadow-lg ring-2 ring-[#C8232C]/55 animate-pulse'
+          ? 'flex flex-col justify-between rounded-2xl border-2 border-[#C8232C] bg-[#1C1A18] p-4 shadow-lg ring-2 ring-[#C8232C]/50'
           : order.status === 'pending'
             ? 'flex flex-col justify-between rounded-2xl border-2 border-[#E5A93C] bg-[#1C1A18] p-4 shadow-lg'
             : 'flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#1C1A18] p-4'
@@ -147,7 +151,7 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
     >
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-display text-[22px] font-black text-white tabular-nums">
               #{order.orderNumber}
             </span>
@@ -164,18 +168,19 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
               {order.status === 'pending' ? 'Новый' : 'Готовится'}
             </span>
             {isOverdue && order.status === 'pending' ? (
-              <span className="rounded-lg bg-[#C8232C] px-2 py-0.5 text-[11px] font-extrabold text-white">
-                ⏰ &gt; 5 мин без принятия
+              <span className="inline-flex items-center gap-1 rounded-lg bg-[#C8232C] px-2 py-0.5 text-[11px] font-extrabold text-white">
+                <Clock className="h-3 w-3" aria-hidden="true" />
+                <span>&gt; 5 мин</span>
               </span>
             ) : null}
             {paymentLabel ? (
               <span className="rounded-lg bg-white/[0.06] px-2 py-0.5 text-[11px] font-semibold text-[#E5DDD2]">
-                {paymentLabel}
+                {paymentLabel} · {formatPriceRub(order.totalPriceRub)}
               </span>
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2 text-[13px] font-bold tabular-nums">
+          <div className="flex items-center gap-2 text-[12.5px] font-bold tabular-nums">
             <span className="text-[#9B9184]">{formatArrivalClock(order.createdAt)}</span>
             <span className="inline-flex items-center gap-1 rounded-lg bg-[#141210] px-2 py-1 text-[#E5A93C]">
               <Timer className="h-3.5 w-3.5" aria-hidden="true" />
@@ -186,7 +191,7 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
 
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px]">
           <span className="font-semibold text-[#F7F2EA]">
-            {order.fulfillment === 'pickup' ? 'Самовывоз' : 'Поесть в зале'}
+            {order.fulfillment === 'pickup' ? 'Самовывоз' : 'В зале'}
             {order.customerName ? ` · ${order.customerName}` : ''}
             {order.phone && telDigits ? (
               <>
@@ -198,14 +203,17 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
             ) : null}
           </span>
           <span className="font-bold text-[#E5A93C] tabular-nums">
-            Готовность: ~{totalWait} мин
-            {order.extraDelayMinutes > 0 ? ` (+${order.extraDelayMinutes} мин)` : ''}
+            ~{totalWait} мин
+            {order.extraDelayMinutes > 0 ? ` (+${order.extraDelayMinutes})` : ''}
           </span>
         </div>
 
         {isLargeOrder ? (
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5A93C]/50 bg-[#E5A93C]/18 px-3 py-2 text-[12.5px] font-extrabold text-[#F7D78C]">
-            <span>⚠️ Крупный заказ — проверьте/позвоните ({formatPriceRub(order.totalPriceRub)})</span>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5A93C]/50 bg-[#E5A93C]/16 px-3 py-2 text-[12.5px] font-extrabold text-[#F7D78C]">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#E5A93C]" aria-hidden="true" />
+              <span>Крупный заказ — проверьте/позвоните</span>
+            </span>
             {order.phone && telDigits ? (
               <a
                 href={`tel:${telDigits}`}
@@ -218,28 +226,23 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
           </div>
         ) : null}
 
-        <ul className="mt-3 space-y-2.5">
+        <ul className="mt-3 space-y-2">
           {order.items.map((line, idx) => (
             <li key={idx} className="rounded-xl bg-[#141210] p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-display text-[16px] font-extrabold text-white">
                   {line.name} ×{line.quantity}
                 </span>
-                <div className="flex items-center gap-2">
-                  {line.kind === 'shawarma' ? (
-                    <button
-                      type="button"
-                      onClick={() => onSelectRecipe(line)}
-                      className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 rounded-lg bg-[#262320] px-2 py-1 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A]"
-                    >
-                      <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Техкарта</span>
-                    </button>
-                  ) : null}
-                  <span className="text-[13px] font-bold text-[#9B9184] tabular-nums">
-                    {formatPriceRub(line.lineTotalRub)}
-                  </span>
-                </div>
+                {line.kind === 'shawarma' ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectRecipe(line)}
+                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-lg bg-[#262320] px-2.5 py-1 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A]"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Техкарта</span>
+                  </button>
+                ) : null}
               </div>
 
               {(line.removedIngredients.length > 0 || line.addons.length > 0) ? (
@@ -278,15 +281,37 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
       </div>
 
       <div className="mt-4 space-y-2 border-t border-white/[0.06] pt-3">
+        {order.status === 'pending' ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onAccept(order.id)}
+            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center rounded-xl bg-sky-600 px-4 text-[14px] font-extrabold text-white transition-colors hover:bg-sky-500 disabled:opacity-50"
+          >
+            Принять в работу
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onReady(order.id)}
+            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-[14px] font-extrabold text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+          >
+            <Check className="h-4 w-4" aria-hidden="true" />
+            <span>Заказ готов</span>
+          </button>
+        )}
+
         <div className="flex flex-wrap gap-2">
           {order.status === 'pending' ? (
             <button
               type="button"
               disabled={busy}
-              onClick={() => onAccept(order.id)}
-              className="min-h-[44px] flex-1 cursor-pointer rounded-xl bg-sky-600 px-3 text-[13.5px] font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+              onClick={() => onReady(order.id)}
+              className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-emerald-600/20 px-3 text-[12.5px] font-bold text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-50"
             >
-              Принять
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Сразу готов</span>
             </button>
           ) : null}
 
@@ -294,20 +319,22 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
             type="button"
             disabled={busy}
             onClick={() => onDelay(order.id)}
-            className="min-h-[44px] flex-1 cursor-pointer rounded-xl bg-[#262320] px-3 text-[13px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
+            className="min-h-[40px] flex-1 cursor-pointer rounded-xl bg-[#262320] px-3 text-[12.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
           >
-            Очередь (+15 мин)
+            Очередь +15 мин
           </button>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onReady(order.id)}
-            className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-[13.5px] font-extrabold text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            <Check className="h-4 w-4" aria-hidden="true" />
-            <span>Готов</span>
-          </button>
+          {!isConfirmingCancel ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onRequestCancel(order.id)}
+              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1 rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-[#9B9184] hover:text-[#FF7A80]"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Отменить</span>
+            </button>
+          ) : null}
         </div>
 
         {isConfirmingCancel ? (
@@ -321,7 +348,7 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
                   type="button"
                   disabled={busy}
                   onClick={() => onConfirmCancel(order.id, 'return')}
-                  className="min-h-[36px] flex-1 cursor-pointer rounded-lg bg-emerald-600 px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
+                  className="min-h-[38px] flex-1 cursor-pointer rounded-lg bg-emerald-600 px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
                 >
                   Вернуть на склад
                 </button>
@@ -329,52 +356,42 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
                   type="button"
                   disabled={busy}
                   onClick={() => onConfirmCancel(order.id, 'writeoff')}
-                  className="min-h-[36px] flex-1 cursor-pointer rounded-lg bg-[#C8232C] px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
+                  className="min-h-[38px] flex-1 cursor-pointer rounded-lg bg-[#C8232C] px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
                 >
-                  Списать (порча/брак)
+                  Списать (брак)
                 </button>
                 <button
                   type="button"
                   onClick={onAbortCancel}
-                  className="min-h-[36px] cursor-pointer rounded-lg bg-[#262320] px-2.5 py-1 text-[12px] font-semibold text-[#E5DDD2]"
+                  className="min-h-[38px] cursor-pointer rounded-lg bg-[#262320] px-2.5 py-1 text-[12px] font-semibold text-[#E5DDD2]"
                 >
                   Назад
                 </button>
               </div>
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 rounded-xl bg-[#C8232C]/15 p-2 text-[12.5px]">
-              <span className="font-semibold text-[#FFB2B6]">Отменить заказ без списания?</span>
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-[#C8232C]/15 p-2.5 text-[12.5px]">
+              <span className="font-semibold text-[#FFB2B6]">Отменить заказ?</span>
               <div className="flex gap-1.5">
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => onConfirmCancel(order.id)}
-                  className="cursor-pointer rounded-lg bg-[#C8232C] px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
+                  className="min-h-[34px] cursor-pointer rounded-lg bg-[#C8232C] px-3 text-[12px] font-bold text-white disabled:opacity-50"
                 >
                   Да, отменить
                 </button>
                 <button
                   type="button"
                   onClick={onAbortCancel}
-                  className="cursor-pointer rounded-lg bg-[#262320] px-2.5 py-1 text-[12px] font-semibold text-[#E5DDD2]"
+                  className="min-h-[34px] cursor-pointer rounded-lg bg-[#262320] px-3 text-[12px] font-semibold text-[#E5DDD2]"
                 >
                   Нет
                 </button>
               </div>
             </div>
           )
-        ) : (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onRequestCancel(order.id)}
-            className="inline-flex min-h-[36px] w-full cursor-pointer items-center justify-center gap-1 rounded-xl bg-transparent text-[12px] font-semibold text-[#9B9184] hover:bg-white/[0.04] hover:text-[#FF7A80]"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Отменить</span>
-          </button>
-        )}
+        ) : null}
       </div>
     </article>
   );
@@ -401,7 +418,6 @@ export function KitchenView({
   onSetOnlinePause,
   onToggleStopList,
   onCreateWindowOrder,
-  onCreateFakeTestOrder,
   onAcceptOrder,
   onDelayOrder,
   onReadyOrder,
@@ -418,7 +434,6 @@ export function KitchenView({
   const [recipesData, setRecipesData] = useState<KitchenRecipesResponse | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
-  const [testingOrder, setTestingOrder] = useState(false);
   const [testingSound, setTestingSound] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -452,10 +467,20 @@ export function KitchenView({
     [addons, drinks, menuItems],
   );
 
-  const activeOrders = useMemo(
-    () => orders.filter((o) => o.status === 'pending' || o.status === 'preparing'),
-    [orders],
+  // Always show New (pending) orders first, oldest FIFO order at top so nothing gets buried
+  const activeOrders = useMemo(() => {
+    const active = orders.filter((o) => o.status === 'pending' || o.status === 'preparing');
+    return [...active].sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+  }, [orders]);
+
+  const pendingCount = useMemo(
+    () => activeOrders.filter((o) => o.status === 'pending').length,
+    [activeOrders],
   );
+  const preparingCount = activeOrders.length - pendingCount;
 
   const handleTestSoundClick = useCallback(async () => {
     setTestingSound(true);
@@ -500,12 +525,15 @@ export function KitchenView({
     [onCancelOrder, runOrderAction],
   );
 
+  const criticalCount = stockSummary?.criticalItems.length || 0;
+  const lowCount = stockSummary?.lowItems.length || 0;
+
   return (
     <div
       className={
         incomingFlashActive
-          ? 'px-4 py-4 space-y-4 ring-4 ring-inset ring-[#E5A93C] animate-pulse'
-          : 'px-4 py-4 space-y-4'
+          ? 'px-3 py-3.5 space-y-3.5 ring-4 ring-inset ring-[#E5A93C] sm:px-4'
+          : 'px-3 py-3.5 space-y-3.5 sm:px-4'
       }
     >
       {!wsConnected ? (
@@ -515,136 +543,125 @@ export function KitchenView({
         </div>
       ) : null}
 
-      {/* Shift control header */}
-      <section className="rounded-2xl bg-[#1C1A18] p-3.5 space-y-3 border border-white/[0.06]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Clean 2-row Kitchen Control Bar */}
+      <section className="rounded-2xl border border-white/[0.06] bg-[#1C1A18] p-3.5 space-y-3">
+        {/* Row 1: Title, live counts & primary CTA */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            <h1 className="font-display text-[19px] font-black text-[#F7F2EA]">Экран кухни</h1>
-            <p className="text-[12px] text-[#9B9184]">
-              Активных заказов: <span className="font-bold text-[#E5A93C] tabular-nums">{activeOrders.length}</span>
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex overflow-hidden rounded-xl border border-white/[0.08]">
-              <button
-                type="button"
-                onClick={onToggleAudio}
-                title={audioEnabled ? 'Выключить звук новых заказов' : 'Включить звук новых заказов'}
-                className={
-                  audioEnabled
-                    ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 bg-emerald-500/20 px-3 text-[12.5px] font-bold text-emerald-300 hover:bg-emerald-500/25'
-                    : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 bg-[#262320] px-3 text-[12.5px] font-bold text-[#9B9184] hover:bg-[#322E2A]'
-                }
-              >
-                {audioEnabled ? (
-                  <Volume2 className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <VolumeX className="h-4 w-4 text-[#FF7A80]" aria-hidden="true" />
-                )}
-                <span>{audioEnabled ? (audioUnlocked ? 'Звук вкл' : 'Звук вкл (тап)') : 'Без звука'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={testingSound}
-                onClick={() => void handleTestSoundClick()}
-                className="min-h-[40px] cursor-pointer border-l border-white/[0.08] bg-[#141210] px-2.5 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#262320] disabled:opacity-50"
-              >
-                Тест
-              </button>
-            </div>
-
-            {wakeLock.supported ? (
-              <button
-                type="button"
-                onClick={wakeLock.toggle}
-                title="Удерживать экран включённым во время смены"
-                className={
-                  wakeLock.enabled
-                    ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]/35'
-                    : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3 text-[12px] font-semibold text-[#9B9184]'
-                }
-              >
-                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{wakeLock.enabled ? (wakeLock.active ? 'Экран не гаснет' : 'Экран: авто') : 'Автогашение'}</span>
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              onClick={() => setIsStockModalOpen(true)}
-              className={
-                (stockSummary?.criticalItems.length || 0) > 0
-                  ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C]/25 px-3 text-[12.5px] font-extrabold text-[#FF7A80] ring-1 ring-[#C8232C]/50'
-                  : (stockSummary?.lowItems.length || 0) > 0
-                    ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500/20 px-3 text-[12.5px] font-extrabold text-amber-300 ring-1 ring-amber-400/40'
-                    : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 text-[12.5px] font-bold text-emerald-300'
-              }
-            >
-              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {(stockSummary?.criticalItems.length || 0) > 0
-                  ? `Крит. остаток (${stockSummary?.criticalItems.length})`
-                  : (stockSummary?.lowItems.length || 0) > 0
-                    ? `Мало: ${stockSummary?.lowItems.length}`
-                    : 'Остатки ОК'}
+            <h1 className="font-display text-[19px] font-black text-[#F7F2EA]">Кухня</h1>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] font-semibold tabular-nums">
+              {pendingCount > 0 ? (
+                <span className="rounded-md bg-[#E5A93C]/20 px-2 py-0.5 font-extrabold text-[#E5A93C]">
+                  Новых: {pendingCount}
+                </span>
+              ) : null}
+              <span className="text-[#9B9184]">
+                В работе: <strong className="text-[#F7F2EA]">{preparingCount}</strong>
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsStopListOpen(true)}
-              className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12.5px] font-semibold text-[#F7F2EA] hover:bg-[#322E2A]"
-            >
-              <Ban className="h-4 w-4 text-[#FF7A80]" aria-hidden="true" />
-              <span>Стоп-лист{stoppedCount > 0 ? ` (${stoppedCount})` : ''}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsWindowOpen(true)}
-              className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-3.5 text-[12.5px] font-bold text-white hover:bg-[#DA2B35]"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>Новый заказ (с окна)</span>
-            </button>
-
-            {role === 'admin' ? (
-              <button
-                type="button"
-                disabled={testingOrder}
-                onClick={async () => {
-                  setTestingOrder(true);
-                  setActionError(null);
-                  try {
-                    await onCreateFakeTestOrder();
-                  } catch (error) {
-                    setActionError(
-                      error instanceof Error ? error.message : 'Не удалось создать тестовый заказ',
-                    );
-                  } finally {
-                    setTestingOrder(false);
-                  }
-                }}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#E5A93C] px-3 text-[12px] font-extrabold text-[#121110] hover:bg-[#f0b74d] disabled:opacity-50"
-              >
-                <FlaskConical className="h-4 w-4" aria-hidden="true" />
-                <span>Тест: создать фейковый онлайн-заказ</span>
-              </button>
-            ) : null}
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setIsWindowOpen(true)}
+            className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-4 text-[13.5px] font-extrabold text-white shadow-md shadow-[#C8232C]/25 transition-colors hover:bg-[#DA2B35]"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Заказ с окна</span>
+          </button>
         </div>
 
-        {/* Tabs + Global wait time switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
+        {/* Row 2: Daily station tools (Stop list, Stock, Audio, Screen) */}
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <button
+            type="button"
+            onClick={() => setIsStopListOpen(true)}
+            className={
+              stoppedCount > 0
+                ? 'inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C]/20 px-3 text-[12.5px] font-bold text-[#FFB2B6] ring-1 ring-[#C8232C]/40'
+                : 'inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-[#F7F2EA] hover:bg-[#24211E]'
+            }
+          >
+            <Ban className="h-4 w-4 text-[#FF7A80]" aria-hidden="true" />
+            <span>Стоп-лист{stoppedCount > 0 ? ` (${stoppedCount})` : ''}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsStockModalOpen(true)}
+            className={
+              criticalCount > 0
+                ? 'inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C]/25 px-3 text-[12.5px] font-extrabold text-[#FF7A80] ring-1 ring-[#C8232C]/50'
+                : lowCount > 0
+                  ? 'inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-500/20 px-3 text-[12.5px] font-extrabold text-amber-300 ring-1 ring-amber-400/40'
+                  : 'inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-emerald-300 hover:bg-[#24211E]'
+            }
+          >
+            <Boxes className="h-4 w-4" aria-hidden="true" />
+            <span>
+              {criticalCount > 0
+                ? `Крит. остаток (${criticalCount})`
+                : lowCount > 0
+                  ? `Мало: ${lowCount}`
+                  : 'Остатки ОК'}
+            </span>
+          </button>
+
+          <div className="inline-flex min-h-[42px] overflow-hidden rounded-xl border border-white/[0.08] bg-[#141210]">
+            <button
+              type="button"
+              onClick={onToggleAudio}
+              title={audioEnabled ? 'Выключить звук новых заказов' : 'Включить звук новых заказов'}
+              className={
+                audioEnabled
+                  ? 'inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 px-3 text-[12.5px] font-bold text-emerald-300 hover:bg-emerald-500/10'
+                  : 'inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 px-3 text-[12.5px] font-bold text-[#9B9184] hover:bg-white/[0.04]'
+              }
+            >
+              {audioEnabled ? (
+                <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-4 w-4 shrink-0 text-[#FF7A80]" aria-hidden="true" />
+              )}
+              <span>{audioEnabled ? (audioUnlocked ? 'Звук' : 'Звук (тап)') : 'Без звука'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={testingSound}
+              onClick={() => void handleTestSoundClick()}
+              className="cursor-pointer border-l border-white/[0.08] px-2.5 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#262320] disabled:opacity-50"
+            >
+              Тест
+            </button>
+          </div>
+
+          {wakeLock.supported ? (
+            <button
+              type="button"
+              onClick={wakeLock.toggle}
+              title="Удерживать экран включённым во время смены"
+              className={
+                wakeLock.enabled
+                  ? 'inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#141210] px-3 text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]/35'
+                  : 'inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#141210] px-3 text-[12px] font-semibold text-[#9B9184]'
+              }
+            >
+              <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{wakeLock.enabled ? 'Экран не гаснет' : 'Автогашение'}</span>
+            </button>
+          ) : null}
+        </div>
+
+        {/* Row 3: Tabs (Orders / Recipes) + Global wait time */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.06] pt-3">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setKitchenTab('orders')}
               className={
                 kitchenTab === 'orders'
-                  ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#C8232C] px-3.5 text-[12.5px] font-bold text-white'
-                  : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] px-3.5 text-[12.5px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
+                  ? 'min-h-[40px] cursor-pointer rounded-xl bg-[#C8232C] px-4 text-[13px] font-bold text-white'
+                  : 'min-h-[40px] cursor-pointer rounded-xl bg-[#141210] px-4 text-[13px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
               }
             >
               Заказы ({activeOrders.length})
@@ -654,20 +671,20 @@ export function KitchenView({
               onClick={() => setKitchenTab('recipes')}
               className={
                 kitchenTab === 'recipes'
-                  ? 'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-3.5 text-[12.5px] font-bold text-white'
-                  : 'inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3.5 text-[12.5px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
+                  ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-4 text-[13px] font-bold text-white'
+                  : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-4 text-[13px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
               }
             >
-              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
               <span>Техкарты</span>
             </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#E5DDD2]">
-              <Clock className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
-              <span>Ожидание:</span>
-            </div>
+            <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#9B9184]">
+              <Clock className="h-3.5 w-3.5 text-[#E5A93C]" aria-hidden="true" />
+              <span>Готовность:</span>
+            </span>
 
             <div className="grid grid-cols-3 gap-1.5">
               {READY_TIME_OPTIONS.map((minutes) => {
@@ -688,8 +705,8 @@ export function KitchenView({
                     }}
                     className={
                       active
-                        ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[13px] font-extrabold text-[#121110] tabular-nums'
-                        : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-[#B9B0A4] tabular-nums hover:bg-[#24211E]'
+                        ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[12.5px] font-extrabold text-[#121110] tabular-nums'
+                        : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-[#B9B0A4] tabular-nums hover:bg-[#24211E]'
                     }
                   >
                     {minutes} мин
@@ -700,13 +717,14 @@ export function KitchenView({
           </div>
         </div>
 
+        {/* Row 4: Compact Online Pause toggle */}
         {onSetOnlinePause ? (
           <OnlinePauseControl settings={settings} onSetPause={onSetOnlinePause} />
         ) : null}
       </section>
 
       {flashBannerText ? (
-        <div className="flex items-center gap-2 rounded-2xl border border-[#E5A93C] bg-[#E5A93C]/18 px-4 py-3 text-[14px] font-bold text-[#F7F2EA] animate-pulse">
+        <div className="flex items-center gap-2.5 rounded-2xl border border-[#E5A93C] bg-[#E5A93C]/18 px-4 py-3 text-[14px] font-bold text-[#F7F2EA]">
           <BellRing className="h-5 w-5 shrink-0 text-[#E5A93C]" aria-hidden="true" />
           <span>{flashBannerText}</span>
         </div>
@@ -735,10 +753,10 @@ export function KitchenView({
           sauceRule={recipesData?.sauceRule}
         />
       ) : activeOrders.length === 0 ? (
-        <div className="rounded-2xl bg-[#1C1A18] px-6 py-12 text-center">
+        <div className="rounded-2xl border border-white/[0.05] bg-[#1C1A18] px-6 py-12 text-center">
           <p className="font-display text-[17px] font-bold text-[#F7F2EA]">Активных заказов пока нет</p>
-          <p className="mt-1 text-[13px] text-[#9B9184]">
-            Новые онлайн-заказы появятся здесь мгновенно со звуковым сигналом
+          <p className="mt-1.5 text-[13px] text-[#9B9184]">
+            Онлайн-заказы появятся здесь автоматически со звуковым сигналом
           </p>
         </div>
       ) : (

@@ -145,170 +145,172 @@ export function WindowOrderModal({
         </div>
 
         <form onSubmit={handleSubmit} className="no-scrollbar flex-1 space-y-4 overflow-y-auto p-4">
-          <div>
-            <label htmlFor="window-dish" className="mb-1.5 block text-[13px] font-bold text-[#F7F2EA]">
-              Позиция меню
-            </label>
-            <select
-              id="window-dish"
-              value={dish.id}
-              onChange={(e) => {
-                setSelectedDishId(e.target.value);
-                setRemovedIngredients([]);
-              }}
-              className="min-h-[46px] w-full rounded-xl bg-[#141210] px-3 text-[14px] font-semibold text-white focus:outline-none focus:ring-2 focus:ring-[#E5A93C]"
-            >
-              {activeMenu.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name} · {formatPriceRub(item.priceRub)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center justify-between rounded-xl bg-[#141210] px-3.5 py-2.5">
-            <span className="text-[14px] font-semibold text-[#F7F2EA]">Количество</span>
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-[#262320] text-white"
-              >
-                <Minus className="h-4 w-4" aria-hidden="true" />
-              </button>
-              <span className="min-w-[20px] text-center text-[15px] font-bold text-white tabular-nums">
-                {quantity}
-              </span>
-              <button
-                type="button"
-                onClick={() => setQuantity((q) => Math.min(20, q + 1))}
-                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-[#262320] text-white"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          {dish.removableIngredients.length > 0 ? (
-            <div>
-              <div className="mb-1.5 text-[13px] font-bold text-[#F7F2EA]">Убрать</div>
-              <div className="flex flex-wrap gap-1.5">
-                {dish.removableIngredients.map((label) => {
-                  const active = removedIngredients.includes(label);
-                  return (
-                    <button
-                      key={label}
-                      type="button"
-                      onClick={() => toggleRemoved(label)}
-                      className={
-                        active
-                          ? 'cursor-pointer rounded-full bg-[#C8232C]/25 px-3 py-1 text-[12px] font-bold text-[#FF7A80] ring-1 ring-[#C8232C]'
-                          : 'cursor-pointer rounded-full bg-[#141210] px-3 py-1 text-[12px] text-[#B9B0A4]'
-                      }
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+          {!dish ? (
+            <p className="rounded-xl bg-[#C8232C]/15 px-3.5 py-3 text-[13px] font-semibold text-[#FFB2B6]">
+              Все основные блюда сейчас в стоп-листе. Снимите хотя бы одно блюдо, чтобы оформить заказ с окна.
+            </p>
+          ) : (
+            <>
+              <div>
+                <label htmlFor="window-dish" className="mb-1.5 block text-[13px] font-bold text-[#F7F2EA]">
+                  Позиция меню
+                </label>
+                <select
+                  id="window-dish"
+                  value={dish.id}
+                  onChange={(e) => {
+                    setSelectedDishId(e.target.value);
+                    setRemovedIngredients([]);
+                  }}
+                  className="min-h-[46px] w-full rounded-xl bg-[#141210] px-3 text-[14px] font-semibold text-white focus:outline-none focus:ring-2 focus:ring-[#E5A93C]"
+                >
+                  {activeMenu.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} · {formatPriceRub(item.priceRub)}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </div>
-          ) : null}
 
-          <div>
-            <div className="mb-1.5 text-[13px] font-bold text-[#F7F2EA]">Добавки</div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {dishAddons.map((addon) => {
-                const active = selectedAddonIds.includes(addon.id);
-                return (
+              <div className="flex items-center justify-between rounded-xl bg-[#141210] px-3.5 py-2.5">
+                <span className="text-[14px] font-semibold text-[#F7F2EA]">Количество</span>
+                <div className="flex items-center gap-2.5">
                   <button
-                    key={addon.id}
                     type="button"
-                    onClick={() => toggleAddon(addon.id)}
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg bg-[#262320] text-white"
+                  >
+                    <Minus className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <span className="min-w-[20px] text-center text-[15px] font-bold text-white tabular-nums">
+                    {quantity}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.min(20, q + 1))}
+                    className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg bg-[#262320] text-white"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {dish.removableIngredients.length > 0 ? (
+                <div>
+                  <div className="mb-1.5 text-[13px] font-bold text-[#F7F2EA]">Убрать</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {dish.removableIngredients.map((label) => {
+                      const active = removedIngredients.includes(label);
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => toggleRemoved(label)}
+                          className={
+                            active
+                              ? 'cursor-pointer rounded-full bg-[#C8232C]/25 px-3 py-1.5 text-[12px] font-bold text-[#FF7A80] ring-1 ring-[#C8232C]'
+                              : 'cursor-pointer rounded-full bg-[#141210] px-3 py-1.5 text-[12px] text-[#B9B0A4]'
+                          }
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              <div>
+                <div className="mb-1.5 text-[13px] font-bold text-[#F7F2EA]">Добавки</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {dishAddons.map((addon) => {
+                    const active = selectedAddonIds.includes(addon.id);
+                    return (
+                      <button
+                        key={addon.id}
+                        type="button"
+                        onClick={() => toggleAddon(addon.id)}
+                        className={
+                          active
+                            ? 'cursor-pointer rounded-xl bg-[#E5A93C]/20 px-2.5 py-2 text-left text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]'
+                            : 'cursor-pointer rounded-xl bg-[#141210] px-2.5 py-2 text-left text-[12px] text-[#B9B0A4]'
+                        }
+                      >
+                        <div className="truncate">{addon.name}</div>
+                        <div className="text-[11px] opacity-80">+{addon.priceRub} ₽</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFulfillment('pickup')}
+                  className={
+                    fulfillment === 'pickup'
+                      ? 'min-h-[42px] cursor-pointer rounded-xl bg-[#C8232C]/20 text-[13px] font-bold text-white ring-1 ring-[#C8232C]'
+                      : 'min-h-[42px] cursor-pointer rounded-xl bg-[#141210] text-[13px] text-[#B9B0A4]'
+                  }
+                >
+                  С собой (Окно)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFulfillment('dine_in')}
+                  className={
+                    fulfillment === 'dine_in'
+                      ? 'min-h-[42px] cursor-pointer rounded-xl bg-[#C8232C]/20 text-[13px] font-bold text-white ring-1 ring-[#C8232C]'
+                      : 'min-h-[42px] cursor-pointer rounded-xl bg-[#141210] text-[13px] text-[#B9B0A4]'
+                  }
+                >
+                  В зале
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['cash', 'Наличные'],
+                    ['transfer', 'Перевод'],
+                    ['card', 'Карта'],
+                  ] as const
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setPaymentMethod(m)}
                     className={
-                      active
-                        ? 'cursor-pointer rounded-xl bg-[#E5A93C]/20 px-2.5 py-2 text-left text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]'
-                        : 'cursor-pointer rounded-xl bg-[#141210] px-2.5 py-2 text-left text-[12px] text-[#B9B0A4]'
+                      paymentMethod === m
+                        ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C]/20 text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]'
+                        : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] text-[12px] text-[#B9B0A4]'
                     }
                   >
-                    <div className="truncate">{addon.name}</div>
-                    <div className="text-[11px] opacity-80">+{addon.priceRub} ₽</div>
+                    {label}
                   </button>
-                );
-              })}
-            </div>
-          </div>
+                ))}
+              </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setFulfillment('pickup')}
-              className={
-                fulfillment === 'pickup'
-                  ? 'min-h-[42px] cursor-pointer rounded-xl bg-[#C8232C]/20 text-[13px] font-bold text-white ring-1 ring-[#C8232C]'
-                  : 'min-h-[42px] cursor-pointer rounded-xl bg-[#141210] text-[13px] text-[#B9B0A4]'
-              }
-            >
-              С собой (Окно)
-            </button>
-            <button
-              type="button"
-              onClick={() => setFulfillment('dine_in')}
-              className={
-                fulfillment === 'dine_in'
-                  ? 'min-h-[42px] cursor-pointer rounded-xl bg-[#C8232C]/20 text-[13px] font-bold text-white ring-1 ring-[#C8232C]'
-                  : 'min-h-[42px] cursor-pointer rounded-xl bg-[#141210] text-[13px] text-[#B9B0A4]'
-              }
-            >
-              В зале
-            </button>
-          </div>
+              <input
+                type="text"
+                value={comment}
+                onChange={(e) => setComment(e.target.value)}
+                placeholder="Комментарий (по желанию)"
+                className="min-h-[44px] w-full rounded-xl bg-[#141210] px-3.5 text-[14px] text-white placeholder-[#70675D]"
+              />
 
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                ['cash', 'Наличные'],
-                ['transfer', 'Перевод'],
-                ['card', 'Карта'],
-              ] as const
-            ).map(([m, label]) => (
+              {error ? <p className="text-[12.5px] text-[#FF7A80]">{error}</p> : null}
+
               <button
-                key={m}
-                type="button"
-                onClick={() => setPaymentMethod(m)}
-                className={
-                  paymentMethod === m
-                    ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C]/20 text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]'
-                    : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] text-[12px] text-[#B9B0A4]'
-                }
+                type="submit"
+                disabled={submitting}
+                className="flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl bg-[#C8232C] px-4 text-[14.5px] font-bold text-white hover:bg-[#DA2B35] disabled:opacity-50"
               >
-                {label}
+                {submitting ? 'Проводим...' : `Взять в работу · ${formatPriceRub(totalRub)}`}
               </button>
-            ))}
-          </div>
-
-          <input
-            type="text"
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            placeholder="Комментарий (по желанию)"
-            className="min-h-[44px] w-full rounded-xl bg-[#141210] px-3.5 text-[14px] text-white placeholder-[#70675D]"
-          />
-
-          {error ? <p className="text-[12.5px] text-[#FF7A80]">{error}</p> : null}
-
-          {activeMenu.length === 0 ? (
-            <p className="rounded-xl bg-[#C8232C]/15 px-3 py-2 text-[12.5px] font-semibold text-[#FFB2B6]">
-              Все основные блюда сейчас в стоп-листе. Снимите стоп-лист перед оформлением заказа.
-            </p>
-          ) : null}
-
-          <button
-            type="submit"
-            disabled={submitting || !dish}
-            className="flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl bg-[#C8232C] px-4 text-[14.5px] font-bold text-white hover:bg-[#DA2B35] disabled:opacity-50"
-          >
-            {submitting ? 'Проводим...' : `Взять в работу · ${formatPriceRub(totalRub)}`}
-          </button>
+            </>
+          )}
         </form>
       </div>
     </div>

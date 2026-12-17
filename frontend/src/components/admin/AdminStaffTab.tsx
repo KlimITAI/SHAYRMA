@@ -1,9 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FlaskConical,
+  KeyRound,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import type { StaffLinkCodeResponse, StaffMember } from '../../types/menu';
 
-export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
+export function AdminStaffTab({
+  refreshKey,
+  onCreateFakeTestOrder,
+}: {
+  refreshKey: number;
+  onCreateFakeTestOrder?: () => Promise<void>;
+}) {
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [platform, setPlatform] = useState<'telegram' | 'max'>('telegram');
   const [platformUserId, setPlatformUserId] = useState('');
@@ -13,6 +29,8 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
   const [linkName, setLinkName] = useState('');
   const [generatedCode, setGeneratedCode] = useState<StaffLinkCodeResponse | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [testingOrder, setTestingOrder] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -79,71 +97,17 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
 
   return (
     <div className="space-y-4">
-      <form onSubmit={handleAdd} className="rounded-2xl bg-[#1C1A18] p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <UserPlus className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
-          <h2 className="font-display text-[15px] font-extrabold text-[#F7F2EA]">
-            Добавить повара или администратора
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-          <select
-            value={platform}
-            onChange={(e) => setPlatform(e.target.value as 'telegram' | 'max')}
-            aria-label="Платформа сотрудника"
-            className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-white"
-          >
-            <option value="telegram">Telegram</option>
-            <option value="max">MAX</option>
-          </select>
-
-          <input
-            required
-            value={platformUserId}
-            onChange={(e) => setPlatformUserId(e.target.value)}
-            placeholder="user_id (например 123456789)"
-            className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] text-white placeholder-[#70675D]"
-          />
-
-          <input
-            value={firstName}
-            onChange={(e) => setFirstName(e.target.value)}
-            placeholder="Имя сотрудника"
-            className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] text-white placeholder-[#70675D]"
-          />
-
-          <select
-            value={role}
-            onChange={(e) => setRole(e.target.value as 'cook' | 'admin')}
-            aria-label="Роль сотрудника"
-            className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-white"
-          >
-            <option value="cook">Повар</option>
-            <option value="admin">Админ</option>
-          </select>
-        </div>
-
-        <button
-          type="submit"
-          className="min-h-[44px] cursor-pointer rounded-xl bg-[#C8232C] px-4 text-[13.5px] font-bold text-white hover:bg-[#DA2B35]"
-        >
-          Выдать доступ
-        </button>
-
-        {message ? <p className="text-[12.5px] font-semibold text-emerald-400">{message}</p> : null}
-        {errorMsg ? <p className="text-[12.5px] font-semibold text-[#FF7A80]">{errorMsg}</p> : null}
-      </form>
-
-      <form onSubmit={handleGenerateCode} className="rounded-2xl bg-[#1C1A18] p-4 space-y-3 border border-white/[0.06]">
+      {/* Primary simple 1-minute invite */}
+      <form onSubmit={handleGenerateCode} className="rounded-2xl border border-[#E5A93C]/30 bg-[#1C1A18] p-4 space-y-3">
         <div className="flex items-center gap-2">
           <KeyRound className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
           <h2 className="font-display text-[15px] font-extrabold text-[#F7F2EA]">
-            Быстрая привязка по коду (/link в Telegram или MAX)
+            Добавить повара или админа за 1 минуту
           </h2>
         </div>
-        <p className="text-[12px] text-[#9B9184]">
-          Создайте одноразовый код на 10 минут — сотрудник отправляет <code className="text-[#E5A93C]">/link КОД</code> боту и сразу получает роль или связывает оба аккаунта.
+        <p className="text-[12.5px] text-[#9B9184]">
+          1. Создайте одноразовый код · 2. Отправьте сотруднику строку{' '}
+          <code className="text-[#E5A93C]">/link КОД</code> · 3. Сотрудник пересылает её боту в Telegram или MAX и сразу получает доступ.
         </p>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -153,14 +117,14 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
             aria-label="Роль по коду"
             className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-white"
           >
-            <option value="cook">Повар</option>
-            <option value="admin">Админ</option>
+            <option value="cook">Повар (только кухня)</option>
+            <option value="admin">Админ (полный доступ)</option>
           </select>
 
           <input
             value={linkName}
             onChange={(e) => setLinkName(e.target.value)}
-            placeholder="Имя (опционально)"
+            placeholder="Имя сотрудника"
             className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] text-white placeholder-[#70675D]"
           />
 
@@ -176,11 +140,12 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5A93C]/40 bg-[#141210] p-3">
             <div>
               <div className="text-[12px] text-[#9B9184]">
-                Отправьте боту Telegram или MAX до{' '}
+                Действует 10 минут (до{' '}
                 {new Date(generatedCode.expiresAt).toLocaleTimeString('ru-RU', {
                   hour: '2-digit',
                   minute: '2-digit',
                 })}
+                )
               </div>
               <div className="font-mono text-[18px] font-black text-[#E5A93C]">
                 /link {generatedCode.code}
@@ -205,9 +170,13 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
             </button>
           </div>
         ) : null}
+
+        {message ? <p className="text-[12.5px] font-semibold text-emerald-400">{message}</p> : null}
+        {errorMsg ? <p className="text-[12.5px] font-semibold text-[#FF7A80]">{errorMsg}</p> : null}
       </form>
 
-      <div className="rounded-2xl bg-[#1C1A18] p-4 space-y-2.5">
+      {/* Active staff directory */}
+      <div className="rounded-2xl border border-white/[0.06] bg-[#1C1A18] p-4 space-y-2.5">
         <h2 className="font-display text-[15px] font-extrabold text-[#F7F2EA]">
           Действующие сотрудники
         </h2>
@@ -218,7 +187,7 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#141210] px-3.5 py-2.5"
           >
             <div>
-              <div className="flex items-center gap-2 text-[14px] font-bold text-[#F7F2EA]">
+              <div className="flex flex-wrap items-center gap-2 text-[14px] font-bold text-[#F7F2EA]">
                 <span>{member.firstName}</span>
                 <span className="rounded-md bg-[#262320] px-2 py-0.5 text-[11px] uppercase text-[#E5A93C]">
                   {member.platform}
@@ -229,7 +198,7 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
                 {member.isEnvSuperAdmin ? (
                   <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
                     <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                    ADMIN_IDS (.env)
+                    Главный админ
                   </span>
                 ) : null}
               </div>
@@ -263,14 +232,109 @@ export function AdminStaffTab({ refreshKey }: { refreshKey: number }) {
                     setErrorMsg(err instanceof Error ? err.message : 'Не удалось снять доступ');
                   }
                 }}
-                className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-[#FF7A80] hover:bg-[#322E2A]"
+                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-[#FF7A80] hover:bg-[#322E2A]"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Удалить доступ</span>
+                <span>Снять доступ</span>
               </button>
             ) : null}
           </div>
         ))}
+      </div>
+
+      {/* Collapsible advanced: Manual ID add + Test order diagnostic */}
+      <div className="rounded-2xl border border-white/[0.06] bg-[#1C1A18] p-3.5 space-y-3">
+        <button
+          type="button"
+          onClick={() => setManualOpen((v) => !v)}
+          aria-expanded={manualOpen}
+          className="flex w-full cursor-pointer items-center justify-between text-left text-[13px] font-bold text-[#B9B0A4]"
+        >
+          <span className="inline-flex items-center gap-2">
+            <UserPlus className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
+            <span>Дополнительно: выдача по user_id вручную и тестовый заказ</span>
+          </span>
+          {manualOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </button>
+
+        {manualOpen ? (
+          <div className="space-y-4 border-t border-white/[0.06] pt-3">
+            <form onSubmit={handleAdd} className="space-y-2.5">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                <select
+                  value={platform}
+                  onChange={(e) => setPlatform(e.target.value as 'telegram' | 'max')}
+                  aria-label="Платформа сотрудника"
+                  className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-white"
+                >
+                  <option value="telegram">Telegram</option>
+                  <option value="max">MAX</option>
+                </select>
+
+                <input
+                  required
+                  value={platformUserId}
+                  onChange={(e) => setPlatformUserId(e.target.value)}
+                  placeholder="user_id (из /id в боте)"
+                  className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] text-white placeholder-[#70675D]"
+                />
+
+                <input
+                  value={firstName}
+                  onChange={(e) => setFirstName(e.target.value)}
+                  placeholder="Имя"
+                  className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] text-white placeholder-[#70675D]"
+                />
+
+                <select
+                  value={role}
+                  onChange={(e) => setRole(e.target.value as 'cook' | 'admin')}
+                  aria-label="Роль сотрудника"
+                  className="min-h-[42px] rounded-xl bg-[#141210] px-3 text-[13px] font-semibold text-white"
+                >
+                  <option value="cook">Повар</option>
+                  <option value="admin">Админ</option>
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                className="min-h-[40px] cursor-pointer rounded-xl bg-[#C8232C] px-4 text-[13px] font-bold text-white hover:bg-[#DA2B35]"
+              >
+                Выдать доступ по ID
+              </button>
+            </form>
+
+            {onCreateFakeTestOrder ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
+                <div className="text-[12px] text-[#9B9184]">
+                  Отправить пробный заказ на экран кухни и в боты для проверки звука и уведомлений:
+                </div>
+                <button
+                  type="button"
+                  disabled={testingOrder}
+                  onClick={async () => {
+                    setTestingOrder(true);
+                    setErrorMsg(null);
+                    setMessage(null);
+                    try {
+                      await onCreateFakeTestOrder();
+                      setMessage('Тестовый заказ отправлен на экран кухни');
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Не удалось создать тестовый заказ');
+                    } finally {
+                      setTestingOrder(false);
+                    }
+                  }}
+                  className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
+                >
+                  <FlaskConical className="h-4 w-4" aria-hidden="true" />
+                  <span>{testingOrder ? 'Создаём...' : 'Тестовый онлайн-заказ'}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );

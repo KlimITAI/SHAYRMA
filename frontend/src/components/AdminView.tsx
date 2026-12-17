@@ -1,5 +1,12 @@
 import { useState } from 'react';
-import { Boxes, ClipboardCheck, ClipboardList, FlaskConical, UserCheck, Users, Utensils } from 'lucide-react';
+import {
+  Boxes,
+  ClipboardCheck,
+  ClipboardList,
+  UserCheck,
+  Users,
+  Utensils,
+} from 'lucide-react';
 import type { ShopSettings } from '../types/menu';
 import { OnlinePauseControl } from './OnlinePauseControl';
 import { AdminCustomersTab } from './admin/AdminCustomersTab';
@@ -18,7 +25,12 @@ interface AdminViewProps {
   catalogRefreshKey?: number;
   settings?: ShopSettings | null;
   isEnvSuperAdmin?: boolean;
-  onSetOnlinePause?: (opts: { minutes?: number | null; indefinite?: boolean; active?: boolean; reason?: string }) => Promise<void>;
+  onSetOnlinePause?: (opts: {
+    minutes?: number | null;
+    indefinite?: boolean;
+    active?: boolean;
+    reason?: string;
+  }) => Promise<void>;
   onSettingsUpdated?: (next: ShopSettings) => void;
   onCreateFakeTestOrder: () => Promise<void>;
   onCatalogChanged: () => Promise<void>;
@@ -26,9 +38,9 @@ interface AdminViewProps {
 
 const ADMIN_TABS: Array<{ id: AdminTabId; label: string; icon: typeof ClipboardList }> = [
   { id: 'orders', label: 'Заказы', icon: ClipboardList },
-  { id: 'inventory', label: 'Склад и Смена', icon: Boxes },
-  { id: 'reconcile', label: 'Итоги и Сверка', icon: ClipboardCheck },
-  { id: 'menu', label: 'Техкарты и Допы', icon: Utensils },
+  { id: 'inventory', label: 'Склад', icon: Boxes },
+  { id: 'reconcile', label: 'Касса и смена', icon: ClipboardCheck },
+  { id: 'menu', label: 'Меню', icon: Utensils },
   { id: 'customers', label: 'Клиенты', icon: UserCheck },
   { id: 'staff', label: 'Персонал', icon: Users },
 ];
@@ -46,7 +58,6 @@ export function AdminView({
   onCatalogChanged,
 }: AdminViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTabId>('orders');
-  const [testingOrder, setTestingOrder] = useState(false);
   const [tabDirty, setTabDirty] = useState(false);
 
   const handleTabSwitch = (nextTab: AdminTabId) => {
@@ -63,33 +74,16 @@ export function AdminView({
   };
 
   return (
-    <div className="px-4 py-4 space-y-4">
+    <div className="px-3 py-3.5 space-y-4 sm:px-4">
       <div className="rounded-2xl border border-white/[0.06] bg-[#1C1A18] p-3.5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h1 className="font-display text-[19px] font-black text-[#F7F2EA]">Админ-панель</h1>
-            <p className="text-[12px] text-[#9B9184]">Управление точкой, складом, техкартами и сверкой смены</p>
-          </div>
-
-          <button
-            type="button"
-            disabled={testingOrder}
-            onClick={async () => {
-              setTestingOrder(true);
-              try {
-                await onCreateFakeTestOrder();
-              } finally {
-                setTestingOrder(false);
-              }
-            }}
-            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#E5A93C] px-3 text-[12px] font-extrabold text-[#121110] hover:bg-[#f0b74d] disabled:opacity-50"
-          >
-            <FlaskConical className="h-4 w-4" aria-hidden="true" />
-            <span>Тест: создать фейковый онлайн-заказ</span>
-          </button>
+        <div>
+          <h1 className="font-display text-[19px] font-black text-[#F7F2EA]">Панель владельца</h1>
+          <p className="text-[12px] text-[#9B9184]">
+            Заказы, склад, касса за смену, цены в меню, клиенты и сотрудники
+          </p>
         </div>
 
-        <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
           {ADMIN_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -100,12 +94,12 @@ export function AdminView({
                 onClick={() => handleTabSwitch(tab.id)}
                 className={
                   active
-                    ? 'inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-3.5 text-[12.5px] font-bold text-white'
-                    : 'inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3.5 text-[12.5px] font-semibold text-[#B9B0A4] hover:bg-[#24211E]'
+                    ? 'flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C] px-2 text-[12px] font-bold text-white shadow-sm'
+                    : 'flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#141210] px-2 text-[12px] font-semibold text-[#B9B0A4] transition-colors hover:bg-[#24211E]'
                 }
               >
-                <Icon className="h-4 w-4" aria-hidden="true" />
-                <span>{tab.label}</span>
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{tab.label}</span>
               </button>
             );
           })}
@@ -117,11 +111,7 @@ export function AdminView({
       </div>
 
       {activeTab === 'orders' ? (
-        <AdminOrdersTab
-          refreshKey={refreshKey + ordersRefreshKey}
-          settings={settings}
-          onSettingsUpdated={onSettingsUpdated}
-        />
+        <AdminOrdersTab refreshKey={refreshKey + ordersRefreshKey} />
       ) : null}
       {activeTab === 'inventory' ? (
         <AdminInventoryTab
@@ -143,8 +133,19 @@ export function AdminView({
           onCatalogChanged={onCatalogChanged}
         />
       ) : null}
-      {activeTab === 'customers' ? <AdminCustomersTab refreshKey={refreshKey + ordersRefreshKey} /> : null}
-      {activeTab === 'staff' ? <AdminStaffTab refreshKey={refreshKey} /> : null}
+      {activeTab === 'customers' ? (
+        <AdminCustomersTab
+          refreshKey={refreshKey + ordersRefreshKey}
+          settings={settings}
+          onSettingsUpdated={onSettingsUpdated}
+        />
+      ) : null}
+      {activeTab === 'staff' ? (
+        <AdminStaffTab
+          refreshKey={refreshKey}
+          onCreateFakeTestOrder={onCreateFakeTestOrder}
+        />
+      ) : null}
     </div>
   );
 }

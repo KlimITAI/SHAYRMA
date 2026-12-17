@@ -28,7 +28,7 @@ export function CookStockModal({
   const [unit, setUnit] = useState<'g' | 'kg' | 'pcs'>('kg');
   const [mode, setMode] = useState<'set_morning' | 'add'>('set_morning');
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
 
   useModalBehavior({ isOpen, onClose, initialFocusRef: closeBtnRef });
 
@@ -51,7 +51,7 @@ export function CookStockModal({
     e.preventDefault();
     const numeric = Number(String(amount).replace(',', '.'));
     if (!activeIng || !Number.isFinite(numeric) || numeric < 0) {
-      setFeedback('Введите корректное количество');
+      setFeedback({ text: 'Введите корректное количество', isError: true });
       return;
     }
     setSaving(true);
@@ -64,10 +64,13 @@ export function CookStockModal({
         mode,
       });
       setAmount('');
-      setFeedback('Остатки обновлены');
+      setFeedback({ text: 'Остатки обновлены', isError: false });
       await onUpdated();
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Не удалось сохранить остаток');
+      setFeedback({
+        text: err instanceof Error ? err.message : 'Не удалось сохранить остаток',
+        isError: true,
+      });
     } finally {
       setSaving(false);
     }
@@ -161,7 +164,11 @@ export function CookStockModal({
                 {saving ? '...' : 'Сохранить'}
               </button>
             </div>
-            {feedback ? <p className="text-[12px] font-semibold text-emerald-400">{feedback}</p> : null}
+            {feedback ? (
+              <p className={`text-[12px] font-semibold ${feedback.isError ? 'text-[#FF7A80]' : 'text-emerald-400'}`}>
+                {feedback.text}
+              </p>
+            ) : null}
           </form>
         ) : (
           <div className="mt-3 rounded-xl bg-[#141210] px-3.5 py-2.5 text-[12px] text-[#9B9184]">
