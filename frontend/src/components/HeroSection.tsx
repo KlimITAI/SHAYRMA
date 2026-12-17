@@ -25,10 +25,10 @@ export function HeroSection({ onOrderClick }: HeroSectionProps) {
             </div>
 
             <div>
-              <h1 className="font-display text-[22px] font-black leading-[1.1] tracking-tight text-white">
+              <h1 className="font-display text-[22px] font-black leading-[1.1] tracking-tight text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
                 Фирменная шаурма с гриля
               </h1>
-              <p className="mt-1 text-[13px] font-medium text-[#E5DDD2]">
+              <p className="mt-1 text-[13px] font-medium text-[#E5DDD2] drop-shadow-[0_1px_6px_rgba(0,0,0,0.85)]">
                 Казачий размах, сочный вкус
               </p>
 

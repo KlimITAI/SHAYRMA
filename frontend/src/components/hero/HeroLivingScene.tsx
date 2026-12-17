@@ -19,6 +19,8 @@ interface EmberParticle {
   flickerFreq: number;
   warmth: number;
   depth: number;
+  foreground?: boolean;
+  restingCoal?: boolean;
 }
 
 interface SmokeWisp {
@@ -62,24 +64,71 @@ function createRadialSprite(size: number, stops: Array<[number, string]>): HTMLC
   return off;
 }
 
-function spawnEmber(randomAge = false): EmberParticle {
+function spawnEmber(randomAge = false, zone: 'back' | 'front-rise' | 'front-coal' = 'back'): EmberParticle {
+  if (zone === 'front-coal') {
+    const maxAge = 6.0 + Math.random() * 6.5;
+    return {
+      xRatio: 0.08 + Math.random() * 0.86,
+      // Rest right across the dark slate stone & foreground area visibly in front of the shawarma (above the red CTA button).
+      yRatio: 0.44 + Math.random() * 0.27,
+      vy: 0.004 + Math.random() * 0.008,
+      vxDrift: (Math.random() - 0.5) * 0.003,
+      swayAmp: 0.004 + Math.random() * 0.006,
+      swayFreq: 0.4 + Math.random() * 0.5,
+      phase: Math.random() * Math.PI * 2,
+      size: 2.0 + Math.random() * 2.5,
+      age: randomAge ? Math.random() * maxAge : 0,
+      maxAge,
+      flickerFreq: 1.5 + Math.random() * 2.4,
+      warmth: 0.45 + Math.random() * 0.55,
+      depth: 1.25,
+      foreground: true,
+      restingCoal: true,
+    };
+  }
+
+  if (zone === 'front-rise') {
+    const maxAge = 4.6 + Math.random() * 4.8;
+    const depth = 1.05 + Math.random() * 0.45;
+    return {
+      xRatio: 0.1 + Math.random() * 0.82,
+      // Lift off directly from the front stone and lower shawarma crust (clearly visible in front of the shawarma).
+      yRatio: 0.42 + Math.random() * 0.29,
+      vy: 0.042 + Math.random() * 0.048,
+      vxDrift: (Math.random() - 0.35) * 0.011,
+      swayAmp: 0.014 + Math.random() * 0.024,
+      swayFreq: 0.65 + Math.random() * 0.85,
+      phase: Math.random() * Math.PI * 2,
+      size: (1.7 + Math.random() * 2.5) * depth,
+      age: randomAge ? Math.random() * maxAge : 0,
+      maxAge,
+      flickerFreq: 2.5 + Math.random() * 3.5,
+      warmth: 0.35 + Math.random() * 0.65,
+      depth,
+      foreground: true,
+      restingCoal: false,
+    };
+  }
+
   const maxAge = 4.8 + Math.random() * 5.2;
-  const depth = 0.45 + Math.random() * 0.65;
+  const depth = 0.45 + Math.random() * 0.6;
   return {
     xRatio: 0.04 + Math.random() * 0.92,
     // Originate mainly along the background charred planks and upper grill edge.
-    yRatio: 0.14 + Math.random() * 0.46,
+    yRatio: 0.14 + Math.random() * 0.44,
     vy: 0.032 + Math.random() * 0.048 * depth,
     vxDrift: (Math.random() - 0.35) * 0.008,
     swayAmp: 0.01 + Math.random() * 0.022,
     swayFreq: 0.6 + Math.random() * 0.9,
     phase: Math.random() * Math.PI * 2,
-    size: (1.5 + Math.random() * 2.6) * depth,
+    size: (1.4 + Math.random() * 2.3) * depth,
     age: randomAge ? Math.random() * maxAge : 0,
     maxAge,
     flickerFreq: 2.2 + Math.random() * 3.8,
     warmth: Math.random(),
     depth,
+    foreground: false,
+    restingCoal: false,
   };
 }
 
@@ -114,6 +163,7 @@ export function HeroLivingScene({ imageSrc, imageAlt }: HeroLivingSceneProps) {
   const seamLeftRef = useRef<HTMLDivElement>(null);
   const seamCenterRef = useRef<HTMLDivElement>(null);
   const seamRightRef = useRef<HTMLDivElement>(null);
+  const frontGlowRef = useRef<HTMLDivElement>(null);
   const lightSweepRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -145,7 +195,11 @@ export function HeroLivingScene({ imageSrc, imageAlt }: HeroLivingSceneProps) {
       [1, 'rgba(255, 120, 25, 0)'],
     ]);
 
-    const embers: EmberParticle[] = Array.from({ length: 26 }, () => spawnEmber(true));
+    const embers: EmberParticle[] = [
+      ...Array.from({ length: 18 }, () => spawnEmber(true, 'back')),
+      ...Array.from({ length: 12 }, () => spawnEmber(true, 'front-rise')),
+      ...Array.from({ length: 10 }, () => spawnEmber(true, 'front-coal')),
+    ];
     const smokeWisps: SmokeWisp[] = Array.from({ length: 12 }, () => spawnSmokeWisp(true));
 
     let width = container.clientWidth || 388;
@@ -218,6 +272,10 @@ export function HeroLivingScene({ imageSrc, imageAlt }: HeroLivingSceneProps) {
         const pulse = 0.5 + 0.28 * Math.sin(elapsedSec * 0.61 + 2.3) + 0.14 * Math.cos(elapsedSec * 1.17);
         seamRightRef.current.style.opacity = Math.max(0.22, Math.min(0.9, pulse)).toFixed(3);
       }
+      if (frontGlowRef.current) {
+        const pulse = 0.26 + 0.14 * Math.sin(elapsedSec * 0.67 + 0.9) + 0.08 * Math.cos(elapsedSec * 1.29);
+        frontGlowRef.current.style.opacity = Math.max(0.14, Math.min(0.52, pulse)).toFixed(3);
+      }
 
       // 3. Slow-mo warm light grazing the grilled lavash and rising steam.
       if (lightSweepRef.current) {
@@ -263,7 +321,10 @@ export function HeroLivingScene({ imageSrc, imageAlt }: HeroLivingSceneProps) {
         const e = embers[i];
         e.age += dt;
         if (e.age >= e.maxAge) {
-          embers[i] = spawnEmber(false);
+          embers[i] = spawnEmber(
+            false,
+            e.restingCoal ? 'front-coal' : e.foreground ? 'front-rise' : 'back',
+          );
           continue;
         }
         const progress = e.age / e.maxAge;
@@ -272,22 +333,28 @@ export function HeroLivingScene({ imageSrc, imageAlt }: HeroLivingSceneProps) {
           width;
         const y = (e.yRatio - e.vy * e.age) * height;
         if (y < -20 || x < -20 || x > width + 20) {
-          embers[i] = spawnEmber(false);
+          embers[i] = spawnEmber(
+            false,
+            e.restingCoal ? 'front-coal' : e.foreground ? 'front-rise' : 'back',
+          );
           continue;
         }
 
         const fadeCurve = Math.pow(Math.sin(progress * Math.PI), 0.72);
-        const flicker = 0.68 + 0.32 * Math.sin(e.age * e.flickerFreq + e.phase);
-        const alpha = Math.min(1, fadeCurve * flicker * (0.62 + 0.38 * e.warmth));
+        const flicker = e.restingCoal
+          ? 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(e.age * e.flickerFreq + e.phase))
+          : 0.68 + 0.32 * Math.sin(e.age * e.flickerFreq + e.phase);
+        const intensity = e.foreground ? 0.92 : 0.78;
+        const alpha = Math.min(1, fadeCurve * flicker * (0.62 + 0.38 * e.warmth) * intensity);
         if (alpha <= 0.01) continue;
 
-        const glowRadius = e.size * 5.2;
+        const glowRadius = e.size * (e.restingCoal ? 5.8 : 5.2);
         if (emberHaloSprite) {
-          ctx.globalAlpha = alpha * 0.78;
+          ctx.globalAlpha = alpha * (e.restingCoal ? 0.9 : 0.78);
           ctx.drawImage(emberHaloSprite, x - glowRadius, y - glowRadius, glowRadius * 2, glowRadius * 2);
         }
         if (hotCoreSprite) {
-          const coreRadius = e.size * 1.45;
+          const coreRadius = e.size * (e.restingCoal ? 1.65 : 1.45);
           ctx.globalAlpha = alpha;
           ctx.drawImage(hotCoreSprite, x - coreRadius, y - coreRadius, coreRadius * 2, coreRadius * 2);
         }
@@ -364,6 +431,18 @@ export function HeroLivingScene({ imageSrc, imageAlt }: HeroLivingSceneProps) {
           background:
             'radial-gradient(ellipse 60% 48% at 54% 38%, rgba(255, 194, 112, 0.34) 0%, rgba(242, 118, 44, 0.16) 48%, rgba(0, 0, 0, 0) 78%)',
           opacity: 0.3,
+        }}
+      />
+
+      {/* Foreground slate/ember warmth visibly grazing in front of the shawarma above the button */}
+      <div
+        ref={frontGlowRef}
+        aria-hidden="true"
+        className="absolute inset-x-0 bottom-8 h-[104px] mix-blend-screen"
+        style={{
+          background:
+            'radial-gradient(ellipse 42% 72% at 24% 82%, rgba(255, 102, 28, 0.42) 0%, rgba(200, 35, 44, 0) 74%), radial-gradient(ellipse 48% 76% at 80% 78%, rgba(255, 144, 42, 0.48) 0%, rgba(200, 35, 44, 0) 74%)',
+          opacity: 0.28,
         }}
       />
 
