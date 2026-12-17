@@ -21,6 +21,7 @@ const STATUS_LABELS = {
   pending: '🟡 Ожидает принятия',
   preparing: '🔵 Готовится',
   ready: '🟢 Готов',
+  issued: '✅ Выдан',
   cancelled: '🔴 Отменён',
 };
 
@@ -95,6 +96,9 @@ export function formatStaffOrderMessage(order, mode = 'plain') {
     );
   }
   lines.push('', formatOrderItemsLines(order, esc), '', `Итого: ${Number(order.totalPriceRub || 0)} ₽`);
+  if (order.isLargeOrder && order.source !== 'window') {
+    lines.push('⚠️ КРУПНЫЙ ЗАКАЗ — проверьте и при необходимости позвоните клиенту!');
+  }
   if (order.comment) {
     const shortComment = sanitizePlainText(order.comment).slice(0, 500);
     lines.push(`Комментарий: ${esc(shortComment)}`);
@@ -104,7 +108,7 @@ export function formatStaffOrderMessage(order, mode = 'plain') {
 }
 
 function buildTelegramStaffKeyboard(order) {
-  if (order.status === 'ready' || order.status === 'cancelled') {
+  if (order.status === 'ready' || order.status === 'issued' || order.status === 'cancelled') {
     return { inline_keyboard: [] };
   }
   const row1 = [];
@@ -120,7 +124,7 @@ function buildTelegramStaffKeyboard(order) {
 }
 
 function buildMaxStaffAttachments(order) {
-  if (order.status === 'ready' || order.status === 'cancelled') {
+  if (order.status === 'ready' || order.status === 'issued' || order.status === 'cancelled') {
     return [];
   }
   const row1 = [];
@@ -532,6 +536,43 @@ export function createNotificationService({
       return this.notifyAdminsEvent(text);
     },
 
+    async sendTelegramMessageToChat(chatId, text) {
+      const cid = String(chatId || '').trim();
+      if (!cid || !config.telegramBotToken) return false;
+      return enqueue(async () => {
+        const result = await callTelegram('sendMessage', { chat_id: cid, text }, cid);
+        return Boolean(result);
+      });
+    },
+
+    async sendDocumentToChat({ chatId, filename, buffer, caption = '' }) {
+      const cid = String(chatId || '').trim();
+      if (!cid || !config.telegramBotToken || isBlocked('telegram', cid)) {
+        return false;
+      }
+      try {
+        const form = new FormData();
+        form.append('chat_id', cid);
+        if (caption) {
+          form.append('caption', truncateText(caption, 1000));
+        }
+        form.append('document', new Blob([buffer]), filename);
+        const res = await fetchFn(
+          `https://api.telegram.org/bot${config.telegramBotToken}/sendDocument`,
+          {
+            method: 'POST',
+            body: form,
+            signal: AbortSignal.timeout(15_000),
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        return Boolean(data?.ok);
+      } catch (error) {
+        logger.error('sendDocument failed:', scrubSecrets(error, secrets));
+        return false;
+      }
+    },
+
     async sendDocumentToTelegramAdmins({ filename, buffer, caption = '' }) {
       if (!config.telegramBotToken) return { sentCount: 0 };
       const staff = await db.listStaffRecipients();
@@ -539,31 +580,14 @@ export function createNotificationService({
       if (tgAdmins.length === 0) return { sentCount: 0 };
 
       const results = await Promise.all(
-        tgAdmins.map(async (admin) => {
-          const cid = String(admin.platformUserId);
-          if (isBlocked('telegram', cid)) return false;
-          try {
-            const form = new FormData();
-            form.append('chat_id', cid);
-            if (caption) {
-              form.append('caption', truncateText(caption, 1000));
-            }
-            form.append('document', new Blob([buffer]), filename);
-            const res = await fetchFn(
-              `https://api.telegram.org/bot${config.telegramBotToken}/sendDocument`,
-              {
-                method: 'POST',
-                body: form,
-                signal: AbortSignal.timeout(8000),
-              },
-            );
-            const data = await res.json().catch(() => ({}));
-            return Boolean(data?.ok);
-          } catch (error) {
-            logger.error('sendDocument failed:', scrubSecrets(error, secrets));
-            return false;
-          }
-        }),
+        tgAdmins.map((admin) =>
+          this.sendDocumentToChat({
+            chatId: admin.platformUserId,
+            filename,
+            buffer,
+            caption,
+          }),
+        ),
       );
       return { sentCount: results.filter(Boolean).length };
     },

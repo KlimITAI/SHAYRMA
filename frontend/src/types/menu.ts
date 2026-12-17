@@ -3,7 +3,7 @@ export type FlavorCategoryId = 'all' | 'hit' | 'spicy' | 'hearty';
 export type MiniAppPlatform = 'telegram' | 'max' | 'web';
 export type UserRole = 'guest' | 'cook' | 'admin';
 export type OrderSource = 'telegram' | 'max' | 'web' | 'window';
-export type OrderStatus = 'pending' | 'preparing' | 'ready' | 'cancelled';
+export type OrderStatus = 'pending' | 'preparing' | 'ready' | 'issued' | 'cancelled';
 export type PaymentMethod = 'cash' | 'transfer' | 'card';
 
 export interface CategoryFilter {
@@ -90,9 +90,19 @@ export interface AuthUser {
   platformUserId: string;
   username: string;
   firstName: string;
+  savedName?: string;
   phone: string;
   role: UserRole;
+  isBlocked?: boolean;
+  blockedReason?: string;
+  blockedAt?: string | null;
   isEnvSuperAdmin?: boolean;
+}
+
+export interface CustomerProfileRow extends AuthUser {
+  ordersCount: number;
+  totalSpentRub: number;
+  lastOrderAt: string | null;
 }
 
 export interface ShopSettings {
@@ -102,6 +112,12 @@ export interface ShopSettings {
   cutoffMinutes: number;
   timezone: string;
   cookCanEditStock?: boolean;
+  largeOrderThresholdRub?: number;
+  onlinePaused?: boolean;
+  onlinePausedUntil?: string | null;
+  onlinePausedUntilLocal?: string | null;
+  onlinePausedIndefinite?: boolean;
+  pauseReason?: string;
   spotAddressShort: string;
   spotPickupHint: string;
 }
@@ -153,6 +169,10 @@ export interface BackendOrder {
   createdAt: string;
   acceptedAt: string | null;
   readyAt: string | null;
+  issuedAt?: string | null;
+  autoClosed?: boolean;
+  customerIsBlocked?: boolean;
+  customerBlockedReason?: string;
   cancelledAt: string | null;
 }
 

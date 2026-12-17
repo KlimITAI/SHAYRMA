@@ -1,10 +1,13 @@
 import type {
   AddonItem,
+  BackendOrder,
   CartDrinkLine,
   CartShawarmaLine,
+  DrinkItem,
   FlavorCategoryId,
   ShawarmaItem,
   ShopSchedule,
+  ShopSettings,
 } from '../types/menu';
 
 export interface ShopScheduleDisplay {
@@ -170,4 +173,148 @@ export function pluralizePositions(count: number): string {
     return `${count} позиции`;
   }
   return `${count} позиций`;
+}
+
+export function resolveActiveOnlinePause(settings: ShopSettings | null, nowMs = Date.now()): {
+  paused: boolean;
+  indefinite: boolean;
+  untilLocal: string | null;
+  remainingSeconds: number | null;
+  reason: string;
+  bannerText: string | null;
+} {
+  if (!settings?.onlinePaused) {
+    return {
+      paused: false,
+      indefinite: false,
+      untilLocal: null,
+      remainingSeconds: null,
+      reason: '',
+      bannerText: null,
+    };
+  }
+  if (settings.onlinePausedIndefinite) {
+    const reasonSuffix = settings.pauseReason ? ` (${settings.pauseReason})` : '';
+    return {
+      paused: true,
+      indefinite: true,
+      untilLocal: null,
+      remainingSeconds: null,
+      reason: settings.pauseReason || '',
+      bannerText: `🔥 Сейчас высокая загрузка на кухне. Приём онлайн-заказов на паузе до снятия${reasonSuffix}`,
+    };
+  }
+  const untilMs = settings.onlinePausedUntil ? Date.parse(settings.onlinePausedUntil) : NaN;
+  if (!Number.isFinite(untilMs) || untilMs <= nowMs) {
+    return {
+      paused: false,
+      indefinite: false,
+      untilLocal: null,
+      remainingSeconds: null,
+      reason: '',
+      bannerText: null,
+    };
+  }
+  const untilLocal =
+    settings.onlinePausedUntilLocal ||
+    new Date(untilMs).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const reasonSuffix = settings.pauseReason ? ` (${settings.pauseReason})` : '';
+  return {
+    paused: true,
+    indefinite: false,
+    untilLocal,
+    remainingSeconds: Math.max(0, Math.ceil((untilMs - nowMs) / 1000)),
+    reason: settings.pauseReason || '',
+    bannerText: `🔥 Сейчас высокая загрузка на кухне. Приём онлайн-заказов на паузе до ${untilLocal}${reasonSuffix}`,
+  };
+}
+
+export interface RepeatOrderBuildResult {
+  shawarmaLines: CartShawarmaLine[];
+  drinkLines: CartDrinkLine[];
+  addedCount: number;
+  skippedItems: string[];
+}
+
+/**
+ * Rebuilds cart lines from a historical order using current server catalog prices,
+ * gracefully skipping unavailable/stopped items or add-ons.
+ */
+export function buildRepeatOrderCart(
+  order: Pick<BackendOrder, 'items'>,
+  currentMenuItems: readonly ShawarmaItem[],
+  currentAddons: readonly AddonItem[],
+  currentDrinks: readonly DrinkItem[],
+): RepeatOrderBuildResult {
+  const shawarmaMap = new Map<string, CartShawarmaLine>();
+  const drinkMap = new Map<string, CartDrinkLine>();
+  const skippedItems: string[] = [];
+  let addedCount = 0;
+
+  for (const line of order.items || []) {
+    const qty = Math.max(1, Math.floor(Number(line.quantity || 1)));
+    if (line.kind === 'drink') {
+      const drink = currentDrinks.find((d) => d.id === line.itemId && !d.inStopList);
+      if (!drink) {
+        skippedItems.push(line.name);
+        continue;
+      }
+      const existingDrink = drinkMap.get(drink.id);
+      if (existingDrink) {
+        existingDrink.quantity += qty;
+      } else {
+        drinkMap.set(drink.id, { drink, quantity: qty });
+      }
+      addedCount += qty;
+      continue;
+    }
+
+    const dish = currentMenuItems.find((m) => m.id === line.itemId && !m.inStopList);
+    if (!dish) {
+      skippedItems.push(line.name);
+      continue;
+    }
+
+    const itemAddonsCatalog = getAddonsForShawarma(dish.id, currentAddons);
+    const matchedAddons: AddonItem[] = [];
+    for (const histAddon of line.addons || []) {
+      const liveAddon = itemAddonsCatalog.find((a) => a.id === histAddon.id && !a.inStopList);
+      if (!liveAddon) {
+        skippedItems.push(`${histAddon.name} (для ${dish.name})`);
+      } else {
+        matchedAddons.push(liveAddon);
+      }
+    }
+
+    const validRemovables = new Set(dish.removableIngredients.map((r) => r.trim().toLowerCase()));
+    const removedIngredients = (line.removedIngredients || []).filter((rem) =>
+      validRemovables.has(String(rem || '').trim().toLowerCase()),
+    );
+
+    const key = buildCartItemKey(
+      dish.id,
+      matchedAddons.map((a) => a.id),
+      removedIngredients,
+    );
+    const existingLine = shawarmaMap.get(key);
+    if (existingLine) {
+      existingLine.quantity += qty;
+    } else {
+      shawarmaMap.set(key, {
+        key,
+        item: dish,
+        quantity: qty,
+        addons: matchedAddons,
+        removedIngredients,
+      });
+    }
+    addedCount += qty;
+  }
+
+  return {
+    shawarmaLines: [...shawarmaMap.values()],
+    drinkLines: [...drinkMap.values()],
+    addedCount,
+    skippedItems,
+  };
 }

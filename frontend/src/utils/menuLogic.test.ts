@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type {
   AddonItem,
+  BackendOrder,
   CartDrinkLine,
   CartShawarmaLine,
+  DrinkItem,
   ShawarmaItem,
   ShopSchedule,
+  ShopSettings,
 } from '../types/menu';
 import {
   buildCartItemKey,
+  buildRepeatOrderCart,
   calculateCartSummary,
   calculateItemTotal,
   calculateItemUnitPrice,
@@ -18,6 +22,7 @@ import {
   getShopScheduleDisplay,
   isValidPhoneNumber,
   pluralizePositions,
+  resolveActiveOnlinePause,
 } from './menuLogic';
 
 const sampleShawarma: ShawarmaItem = {
@@ -157,5 +162,113 @@ describe('menuLogic', () => {
     });
     expect(closedDisplay.acceptingOnline).toBe(false);
     expect(closedDisplay.headerStatusText).toBe('Заказы с 10:00 до 20:40');
+  });
+
+  it('rebuilds repeat-order cart with current server prices and skips unavailable items or addons', () => {
+    const oldOrder: Pick<BackendOrder, 'items'> = {
+      items: [
+        {
+          kind: 'shawarma',
+          itemId: 'lyubo-kazachya',
+          name: 'Любо-Казачья',
+          quantity: 2,
+          unitPriceRub: 400, // old historical price
+          lineTotalRub: 800,
+          addons: [
+            { id: 'double-meat', name: 'Доп. порция мяса', priceRub: 90 },
+            { id: 'pickled-onion', name: 'Маринованный лук', priceRub: 20 },
+          ],
+          removedIngredients: ['Без помидоров'],
+        },
+        {
+          kind: 'shawarma',
+          itemId: 'deleted-dish',
+          name: 'Снятое блюдо',
+          quantity: 1,
+          unitPriceRub: 300,
+          lineTotalRub: 300,
+          addons: [],
+          removedIngredients: [],
+        },
+        {
+          kind: 'drink',
+          itemId: 'tea',
+          name: 'Чай (в ассортименте)',
+          quantity: 1,
+          unitPriceRub: 70,
+          lineTotalRub: 70,
+          addons: [],
+          removedIngredients: [],
+        },
+      ],
+    };
+
+    const currentMenu: ShawarmaItem[] = [sampleShawarma]; // priceRub = 470
+    const currentAddons: AddonItem[] = [
+      { ...addonMeat, priceRub: 120 }, // active, updated price
+      { ...addonOnion, inStopList: true }, // stopped!
+    ];
+    const currentDrinks: DrinkItem[] = [
+      { id: 'tea', name: 'Чай (в ассортименте)', subtitle: 'Чёрный', priceRub: 90 },
+    ];
+
+    const rebuilt = buildRepeatOrderCart(oldOrder, currentMenu, currentAddons, currentDrinks);
+    expect(rebuilt.addedCount).toBe(3);
+    expect(rebuilt.shawarmaLines).toHaveLength(1);
+    expect(rebuilt.shawarmaLines[0].item.priceRub).toBe(470);
+    expect(rebuilt.shawarmaLines[0].addons.map((a) => a.id)).toEqual(['double-meat']);
+    expect(rebuilt.shawarmaLines[0].addons[0].priceRub).toBe(120);
+    expect(rebuilt.shawarmaLines[0].removedIngredients).toEqual(['Без помидоров']);
+    expect(rebuilt.drinkLines).toHaveLength(1);
+    expect(rebuilt.drinkLines[0].drink.priceRub).toBe(90);
+    expect(rebuilt.skippedItems).toEqual([
+      'Маринованный лук (для Любо-Казачья)',
+      'Снятое блюдо',
+    ]);
+  });
+
+  it('evaluates timed and indefinite online pause countdowns accurately', () => {
+    const baseSettings: ShopSettings = {
+      waitMinutes: 15,
+      openHour: 10,
+      closeHour: 21,
+      cutoffMinutes: 20,
+      timezone: 'Asia/Novokuznetsk',
+      spotAddressShort: 'addr',
+      spotPickupHint: 'hint',
+    };
+
+    const timed = resolveActiveOnlinePause(
+      {
+        ...baseSettings,
+        onlinePaused: true,
+        onlinePausedUntil: '2026-12-17T06:15:00Z',
+        onlinePausedUntilLocal: '13:15',
+        pauseReason: 'Много заказов',
+      },
+      Date.parse('2026-12-17T06:10:00Z'),
+    );
+    expect(timed.paused).toBe(true);
+    expect(timed.remainingSeconds).toBe(300);
+    expect(timed.bannerText).toContain('до 13:15');
+    expect(timed.bannerText).toContain('Много заказов');
+
+    const expired = resolveActiveOnlinePause(
+      {
+        ...baseSettings,
+        onlinePaused: true,
+        onlinePausedUntil: '2026-12-17T06:15:00Z',
+      },
+      Date.parse('2026-12-17T06:15:01Z'),
+    );
+    expect(expired.paused).toBe(false);
+
+    const indefinite = resolveActiveOnlinePause({
+      ...baseSettings,
+      onlinePaused: true,
+      onlinePausedIndefinite: true,
+    });
+    expect(indefinite.paused).toBe(true);
+    expect(indefinite.bannerText).toContain('до снятия');
   });
 });

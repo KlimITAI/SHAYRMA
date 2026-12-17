@@ -1,19 +1,25 @@
 import { useState } from 'react';
-import { Boxes, ClipboardCheck, ClipboardList, FlaskConical, Users, Utensils } from 'lucide-react';
+import { Boxes, ClipboardCheck, ClipboardList, FlaskConical, UserCheck, Users, Utensils } from 'lucide-react';
+import type { ShopSettings } from '../types/menu';
+import { OnlinePauseControl } from './OnlinePauseControl';
+import { AdminCustomersTab } from './admin/AdminCustomersTab';
 import { AdminInventoryTab } from './admin/AdminInventoryTab';
 import { AdminMenuRecipesTab } from './admin/AdminMenuRecipesTab';
 import { AdminOrdersTab } from './admin/AdminOrdersTab';
 import { AdminReconciliationTab } from './admin/AdminReconciliationTab';
 import { AdminStaffTab } from './admin/AdminStaffTab';
 
-type AdminTabId = 'orders' | 'inventory' | 'reconcile' | 'menu' | 'staff';
+type AdminTabId = 'orders' | 'inventory' | 'reconcile' | 'menu' | 'customers' | 'staff';
 
 interface AdminViewProps {
   refreshKey?: number;
   ordersRefreshKey?: number;
   inventoryRefreshKey?: number;
   catalogRefreshKey?: number;
+  settings?: ShopSettings | null;
   isEnvSuperAdmin?: boolean;
+  onSetOnlinePause?: (opts: { minutes?: number | null; indefinite?: boolean; active?: boolean; reason?: string }) => Promise<void>;
+  onSettingsUpdated?: (next: ShopSettings) => void;
   onCreateFakeTestOrder: () => Promise<void>;
   onCatalogChanged: () => Promise<void>;
 }
@@ -23,6 +29,7 @@ const ADMIN_TABS: Array<{ id: AdminTabId; label: string; icon: typeof ClipboardL
   { id: 'inventory', label: 'Склад и Смена', icon: Boxes },
   { id: 'reconcile', label: 'Итоги и Сверка', icon: ClipboardCheck },
   { id: 'menu', label: 'Техкарты и Допы', icon: Utensils },
+  { id: 'customers', label: 'Клиенты', icon: UserCheck },
   { id: 'staff', label: 'Персонал', icon: Users },
 ];
 
@@ -31,7 +38,10 @@ export function AdminView({
   ordersRefreshKey = 0,
   inventoryRefreshKey = 0,
   catalogRefreshKey = 0,
+  settings = null,
   isEnvSuperAdmin = false,
+  onSetOnlinePause,
+  onSettingsUpdated,
   onCreateFakeTestOrder,
   onCatalogChanged,
 }: AdminViewProps) {
@@ -100,10 +110,18 @@ export function AdminView({
             );
           })}
         </div>
+
+        {onSetOnlinePause ? (
+          <OnlinePauseControl settings={settings} onSetPause={onSetOnlinePause} />
+        ) : null}
       </div>
 
       {activeTab === 'orders' ? (
-        <AdminOrdersTab refreshKey={refreshKey + ordersRefreshKey} />
+        <AdminOrdersTab
+          refreshKey={refreshKey + ordersRefreshKey}
+          settings={settings}
+          onSettingsUpdated={onSettingsUpdated}
+        />
       ) : null}
       {activeTab === 'inventory' ? (
         <AdminInventoryTab
@@ -125,6 +143,7 @@ export function AdminView({
           onCatalogChanged={onCatalogChanged}
         />
       ) : null}
+      {activeTab === 'customers' ? <AdminCustomersTab refreshKey={refreshKey + ordersRefreshKey} /> : null}
       {activeTab === 'staff' ? <AdminStaffTab refreshKey={refreshKey} /> : null}
     </div>
   );

@@ -8,6 +8,7 @@ export type ActiveAppView = 'storefront' | 'kitchen' | 'admin';
 interface HeaderProps {
   cartItemsCount: number;
   myOrdersCount: number;
+  activeOrdersCount?: number;
   role: UserRole;
   activeView: ActiveAppView;
   schedule: ShopSchedule | null;
@@ -20,6 +21,7 @@ interface HeaderProps {
 export function Header({
   cartItemsCount,
   myOrdersCount,
+  activeOrdersCount = myOrdersCount,
   role,
   activeView,
   schedule,
@@ -84,14 +86,16 @@ export function Header({
             <button
               type="button"
               onClick={onOpenMyOrders}
-              aria-label={`Мои заказы (${myOrdersCount})`}
+              aria-label={`Мои заказы (${activeOrdersCount > 0 ? activeOrdersCount : myOrdersCount})`}
               className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#1C1A18] px-2 text-[12px] font-semibold text-[#E5A93C] transition-colors hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] sm:gap-1.5 sm:px-2.5"
             >
               <ClipboardList className="h-4 w-4" aria-hidden="true" />
               <span className="hidden xs:inline sm:inline">Заказы</span>
-              <span className="rounded-full bg-[#E5A93C]/20 px-1.5 py-0.5 text-[11px] font-bold tabular-nums">
-                {myOrdersCount}
-              </span>
+              {activeOrdersCount > 0 ? (
+                <span className="rounded-full bg-[#E5A93C]/20 px-1.5 py-0.5 text-[11px] font-bold tabular-nums">
+                  {activeOrdersCount}
+                </span>
+              ) : null}
             </button>
           ) : null}
 

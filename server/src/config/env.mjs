@@ -142,6 +142,7 @@ export function readServerConfig(env = process.env) {
     telegramBotToken: env.TELEGRAM_BOT_TOKEN || '',
     maxBotToken: env.MAX_BOT_TOKEN || '',
     maxBotUsername: env.MAX_BOT_USERNAME || '',
+    backupChatId: String(env.BACKUP_CHAT_ID || '').trim(),
     maxApiBase: (env.MAX_API_BASE || 'https://platform-api.max.ru').replace(/\/+$/, ''),
     miniAppUrl: env.MINI_APP_URL || publicUrl || 'https://klimitai.github.io/SHAYRMA/',
     publicUrl,

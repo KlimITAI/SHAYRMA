@@ -620,7 +620,7 @@ export function AdminReconciliationTab({
             className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-sky-300 hover:bg-[#322E2A]"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Бэкап в Telegram</span>
+            <span>Отправить бэкап в TG сейчас</span>
           </button>
         </div>
 

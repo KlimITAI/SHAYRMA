@@ -5,7 +5,7 @@ import { requireRole } from '../middleware/auth.mjs';
 export const SAUCE_APPLICATION_RULE =
   'Правило нанесения соуса: 30 г на основу лаваша + 30 г на овощи двумя полосами из дозатора.';
 
-export function createKitchenRoutes({ db, hub, orderService }) {
+export function createKitchenRoutes({ db, hub, orderService, nowFn = () => new Date() }) {
   const router = Router();
   router.use(requireRole('cook', 'admin'));
 
@@ -64,6 +64,25 @@ export function createKitchenRoutes({ db, hub, orderService }) {
     const waitMinutes = await db.setGlobalWaitMinutes(req.body?.waitMinutes);
     hub.broadcastAll('settings:updated', { waitMinutes });
     res.json({ waitMinutes });
+  });
+
+  router.post('/online-pause', async (req, res) => {
+    const { minutes = null, indefinite = false, active = true, reason = '' } = req.body || {};
+    const settings = await db.setOnlinePause({
+      minutes: minutes !== null && minutes !== undefined ? Number(minutes) : null,
+      indefinite: Boolean(indefinite),
+      active: Boolean(active),
+      reason,
+      now: nowFn(),
+    });
+    hub.broadcastAll('settings:updated', { settings });
+    res.json({ settings });
+  });
+
+  router.delete('/online-pause', async (_req, res) => {
+    const settings = await db.setOnlinePause({ active: false, now: nowFn() });
+    hub.broadcastAll('settings:updated', { settings });
+    res.json({ settings });
   });
 
   router.patch('/stop-list', async (req, res) => {

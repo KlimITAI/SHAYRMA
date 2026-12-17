@@ -38,27 +38,37 @@ export function createPublicRoutes({
   const clientErrorLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20 });
 
   router.get('/health', async (_req, res) => {
+    const currentNow = nowFn();
     let dbOk = false;
+    let pauseState = { onlinePaused: false, onlinePausedUntil: null };
     try {
       dbOk = await db.ping();
+      if (dbOk && db.getOnlinePauseFastState) {
+        pauseState = await db.getOnlinePauseFastState(currentNow).catch(() => pauseState);
+      }
     } catch {
       dbOk = false;
     }
 
-    const versionInfo = versionResolver
-      ? await versionResolver.getActiveVersionInfo().catch(() => null)
-      : null;
+    const versionInfo = versionResolver?.getCachedVersionInfo
+      ? versionResolver.getCachedVersionInfo()
+      : { version: `v.1.0.${fallbackTs}` };
     const wsStats = hub?.getStats ? hub.getStats() : { totalClients: 0, kdsClients: 0 };
     const notifyStats = notifications?.getStats ? notifications.getStats() : {};
-    const boxStats = blackBox?.getStats ? blackBox.getStats() : {};
-    const backupStats = backupService?.getStats ? backupService.getStats() : {};
+    const boxStats = blackBox?.getStats ? blackBox.getStats({ light: true }) : {};
+    const backupStats = backupService?.getStats ? backupService.getStats({ light: true }) : {};
     const botStatus = getBotRunnerStatus ? getBotRunnerStatus() : null;
+    const uptimeSeconds = Math.round(process.uptime());
 
     res.status(dbOk ? 200 : 503).json({
       ok: dbOk,
-      dialect: db.dialect,
+      db: dbOk ? 'ok' : 'error',
       dbStatus: dbOk ? 'ok' : 'error',
-      uptimeSeconds: Math.round(process.uptime()),
+      dialect: db.dialect,
+      uptime: uptimeSeconds,
+      uptimeSeconds,
+      onlinePaused: Boolean(pauseState.onlinePaused),
+      onlinePausedUntil: pauseState.onlinePausedUntil || null,
       version: versionInfo?.version || `v.1.0.${fallbackTs}`,
       timezone: config.shop.timezone,
       botMode: botStatus?.effectiveMode || config.botMode,
@@ -82,8 +92,9 @@ export function createPublicRoutes({
       lastSnapshotAt: boxStats.lastSnapshotAt || null,
       stockProtectionActive: Boolean(boxStats.latestProtectedFromZeroOverwrite),
       lastBackupAt: backupStats.lastBackupAt || null,
+      lastExternalBackupAt: backupStats.lastExternalBackupAt || null,
       dataWritable: Boolean(dataWritable),
-      now: nowFn().toISOString(),
+      now: currentNow.toISOString(),
     });
   });
 
@@ -211,6 +222,7 @@ export function createPublicRoutes({
 
   router.post('/orders', requireAuth, orderRateLimiter, async (req, res) => {
     const {
+      customerName = '',
       phone = '',
       fulfillment = 'pickup',
       paymentMethod = 'cash',
@@ -230,13 +242,14 @@ export function createPublicRoutes({
       }
     }
 
+    const cleanName = String(customerName || '').trim().slice(0, 80);
     const resolvedIdemKey = idempotencyKey || req.get('x-idempotency-key') || null;
     const order = await orderService.placeCustomerOrder({
       source: req.authUser.platform,
       platform: req.authUser.platform,
       platformUserId: req.authUser.platformUserId,
       userId: req.authUser.id,
-      customerName: req.authUser.firstName,
+      customerName: cleanName || req.authUser.savedName || req.authUser.firstName,
       phone: phone || req.authUser.phone || '',
       fulfillment,
       paymentMethod,

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { isSuperAdminId } from '../config/env.mjs';
-import { getShopDateString } from '../services/shopSchedule.mjs';
+import { getShopDateString, getZonedParts } from '../services/shopSchedule.mjs';
 import { openSqlAdapter } from './dialect.mjs';
 import { buildSchemaStatements, ensureSchemaMigrations } from './schema.mjs';
 import {
@@ -124,14 +124,29 @@ function mapOrderRow(row) {
     createdAt: row.created_at,
     acceptedAt: row.accepted_at || null,
     readyAt: row.ready_at || null,
+    issuedAt: row.issued_at || null,
+    autoClosed: Boolean(row.auto_closed),
+    pendingAlertSentAt: row.pending_alert_sent_at || null,
     cancelledAt: row.cancelled_at || null,
+    ...(row.customer_is_blocked !== undefined
+      ? {
+          customerIsBlocked: Boolean(row.customer_is_blocked),
+          customerBlockedReason: row.customer_blocked_reason || '',
+        }
+      : {}),
   };
 }
 
-export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackBox = null }) {
+export async function createDatabase({
+  databaseUrl,
+  adminIds,
+  shopConfig,
+  blackBox = null,
+  nowFn = () => new Date(),
+}) {
   const sql = await openSqlAdapter(databaseUrl);
-  const nowIso = () => new Date().toISOString();
-  const todayStr = (d = new Date()) => getShopDateString(d, shopConfig.timezone);
+  const nowIso = () => nowFn().toISOString();
+  const todayStr = (d = nowFn()) => getShopDateString(d, shopConfig.timezone);
 
   async function capturePreMigrationSnapshotIfExisting() {
     if (!blackBox) return;
@@ -164,6 +179,9 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
       wait_minutes: '15',
       next_order_number: '104',
       cook_can_edit_stock: '0',
+      online_orders_paused_until: '',
+      pause_reason: '',
+      large_order_threshold_rub: '3000',
       spot_address_short: 'г. Осинники, ул. Ленина, 106/2',
       spot_pickup_hint: 'ул. Ленина, 106/2, Осинники',
     };
@@ -319,11 +337,65 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
       linkedMaxId: row.linked_max_id || '',
       username: row.username || '',
       firstName: row.first_name,
+      savedName: row.saved_name || row.first_name || '',
       phone: row.phone || '',
       role,
+      isBlocked: Boolean(row.is_blocked),
+      blockedReason: row.blocked_reason || '',
+      blockedAt: row.blocked_at || null,
       isEnvSuperAdmin: isSuperAdminId(adminIds, row.platform, row.platform_user_id, row.username || ''),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+    };
+  }
+
+  async function setShopSettingValue(exec, key, value) {
+    await exec.run(
+      `INSERT INTO shop_settings (key, value) VALUES (?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      [key, String(value ?? '')],
+    );
+  }
+
+  function computeOnlinePauseState(map, now = nowFn()) {
+    const rawUntil = String(map.online_orders_paused_until || '').trim();
+    const pauseReason = String(map.pause_reason || '').trim();
+    if (!rawUntil) {
+      return {
+        onlinePaused: false,
+        onlinePausedUntil: null,
+        onlinePausedUntilLocal: null,
+        onlinePausedIndefinite: false,
+        pauseReason: '',
+      };
+    }
+    if (rawUntil === 'manual') {
+      return {
+        onlinePaused: true,
+        onlinePausedUntil: null,
+        onlinePausedUntilLocal: null,
+        onlinePausedIndefinite: true,
+        pauseReason,
+      };
+    }
+    const parsedMs = Date.parse(rawUntil);
+    if (Number.isFinite(parsedMs) && parsedMs > now.getTime()) {
+      const parts = getZonedParts(new Date(parsedMs), shopConfig.timezone);
+      const hhmm = `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+      return {
+        onlinePaused: true,
+        onlinePausedUntil: rawUntil,
+        onlinePausedUntilLocal: hhmm,
+        onlinePausedIndefinite: false,
+        pauseReason,
+      };
+    }
+    return {
+      onlinePaused: false,
+      onlinePausedUntil: null,
+      onlinePausedUntilLocal: null,
+      onlinePausedIndefinite: false,
+      pauseReason: '',
     };
   }
 
@@ -377,10 +449,12 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
   return {
     dialect: sql.dialect,
 
-    async getShopSettings() {
+    async getShopSettings(now = nowFn()) {
       const rows = await sql.all(`SELECT key, value FROM shop_settings`);
       const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
       const parsedWait = Number.parseInt(map.wait_minutes || '15', 10);
+      const parsedThreshold = Number.parseInt(map.large_order_threshold_rub || '3000', 10);
+      const pauseState = computeOnlinePauseState(map, now);
       return {
         waitMinutes: parsedWait === 30 || parsedWait === 45 ? parsedWait : 15,
         openHour: shopConfig.openHour,
@@ -388,28 +462,67 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
         cutoffMinutes: shopConfig.cutoffMinutes,
         timezone: shopConfig.timezone,
         cookCanEditStock: map.cook_can_edit_stock === '1',
+        largeOrderThresholdRub: Number.isFinite(parsedThreshold) && parsedThreshold >= 0 ? parsedThreshold : 3000,
+        ...pauseState,
         spotAddressShort: map.spot_address_short || 'г. Осинники, ул. Ленина, 106/2',
         spotPickupHint: map.spot_pickup_hint || 'ул. Ленина, 106/2, Осинники',
       };
     },
 
-    async setCookCanEditStock(enabled) {
-      const val = enabled ? '1' : '0';
-      await sql.run(
-        `INSERT INTO shop_settings (key, value) VALUES ('cook_can_edit_stock', ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-        [val],
+    async getOnlinePauseFastState(now = nowFn()) {
+      const rows = await sql.all(
+        `SELECT key, value FROM shop_settings WHERE key IN ('online_orders_paused_until', 'pause_reason')`,
       );
+      const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+      return computeOnlinePauseState(map, now);
+    },
+
+    async setOnlinePause({ minutes = null, indefinite = false, active = true, reason = '', now = nowFn() } = {}) {
+      const cleanReason = String(reason || '').trim().slice(0, 160);
+      if (!active || (!indefinite && (!minutes || Number(minutes) <= 0))) {
+        await setShopSettingValue(sql, 'online_orders_paused_until', '');
+        await setShopSettingValue(sql, 'pause_reason', '');
+      } else if (indefinite) {
+        await setShopSettingValue(sql, 'online_orders_paused_until', 'manual');
+        await setShopSettingValue(sql, 'pause_reason', cleanReason);
+      } else {
+        const safeMins = Math.max(1, Math.min(720, Math.round(Number(minutes))));
+        const untilIso = new Date(now.getTime() + safeMins * 60_000).toISOString();
+        await setShopSettingValue(sql, 'online_orders_paused_until', untilIso);
+        await setShopSettingValue(sql, 'pause_reason', cleanReason);
+      }
+      return this.getShopSettings(now);
+    },
+
+    async clearExpiredOnlinePause(now = nowFn()) {
+      const row = await sql.get(`SELECT value FROM shop_settings WHERE key = 'online_orders_paused_until'`);
+      const raw = String(row?.value || '').trim();
+      if (!raw || raw === 'manual') return { cleared: false };
+      const parsedMs = Date.parse(raw);
+      if (Number.isFinite(parsedMs) && parsedMs <= now.getTime()) {
+        await setShopSettingValue(sql, 'online_orders_paused_until', '');
+        await setShopSettingValue(sql, 'pause_reason', '');
+        const settings = await this.getShopSettings(now);
+        return { cleared: true, settings };
+      }
+      return { cleared: false };
+    },
+
+    async setLargeOrderThreshold(rub) {
+      const parsed = Math.round(Number(rub));
+      const safe = Number.isFinite(parsed) && parsed >= 0 && parsed <= 100_000 ? parsed : 3000;
+      await setShopSettingValue(sql, 'large_order_threshold_rub', String(safe));
+      return safe;
+    },
+
+    async setCookCanEditStock(enabled) {
+      await setShopSettingValue(sql, 'cook_can_edit_stock', enabled ? '1' : '0');
       return Boolean(enabled);
     },
 
     async setGlobalWaitMinutes(minutes) {
       const safe = [15, 30, 45].includes(Number(minutes)) ? Number(minutes) : 15;
-      await sql.run(
-        `INSERT INTO shop_settings (key, value) VALUES ('wait_minutes', ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-        [String(safe)],
-      );
+      await setShopSettingValue(sql, 'wait_minutes', String(safe));
       return safe;
     },
 
@@ -446,6 +559,86 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
         [normPlatform, normId],
       );
       return mapUserRow(row);
+    },
+
+    async listCustomers({ search = '', blockedOnly = false, limit = 100, offset = 0 } = {}) {
+      const conditions = [`u.platform != 'window'`];
+      const params = [];
+      if (blockedOnly) {
+        conditions.push(`u.is_blocked = 1`);
+      }
+      const cleanSearch = String(search || '').trim().toLowerCase();
+      if (cleanSearch) {
+        conditions.push(
+          `(LOWER(COALESCE(u.saved_name, '')) LIKE ? OR LOWER(COALESCE(u.first_name, '')) LIKE ? OR LOWER(COALESCE(u.username, '')) LIKE ? OR COALESCE(u.phone, '') LIKE ? OR LOWER(u.platform_user_id) LIKE ?)`,
+        );
+        const pat = `%${cleanSearch}%`;
+        params.push(pat, pat, pat, pat, pat);
+      }
+      const whereClause = `WHERE ${conditions.join(' AND ')}`;
+      const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+      const safeOffset = Math.max(0, Number(offset) || 0);
+      const rows = await sql.all(
+        `SELECT
+           u.*,
+           COUNT(o.id) AS orders_count,
+           COALESCE(SUM(CASE WHEN o.status != 'cancelled' THEN o.total_price_rub ELSE 0 END), 0) AS total_spent_rub,
+           MAX(o.created_at) AS last_order_at
+         FROM users u
+         LEFT JOIN orders o
+           ON o.platform = u.platform AND o.platform_user_id = u.platform_user_id AND o.source != 'window'
+         ${whereClause}
+         GROUP BY u.id
+         ORDER BY u.is_blocked DESC, COALESCE(MAX(o.created_at), u.updated_at) DESC
+         LIMIT ? OFFSET ?`,
+        [...params, safeLimit, safeOffset],
+      );
+      return rows.map((row) => ({
+        ...mapUserRow(row),
+        ordersCount: Number(row.orders_count || 0),
+        totalSpentRub: Math.round(Number(row.total_spent_rub || 0)),
+        lastOrderAt: row.last_order_at || null,
+      }));
+    },
+
+    async setCustomerBlocked({ platform, platformUserId, blocked, reason = '' }) {
+      const normPlatform = String(platform || '').toLowerCase();
+      const normId = String(platformUserId || '').trim();
+      if (!normPlatform || !normId) {
+        const err = new Error('Укажите платформу и ID клиента');
+        err.statusCode = 400;
+        throw err;
+      }
+      const existing = await sql.get(
+        `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
+        [normPlatform, normId],
+      );
+      if (isSuperAdminId(adminIds, normPlatform, normId, existing?.username || '')) {
+        const err = new Error('Нельзя заблокировать суперадмина из ADMIN_IDS');
+        err.statusCode = 403;
+        throw err;
+      }
+      const ts = nowIso();
+      const cleanReason = blocked ? String(reason || '').trim().slice(0, 200) : '';
+      if (existing) {
+        await sql.run(
+          `UPDATE users
+           SET is_blocked = ?, blocked_reason = ?, blocked_at = ?, updated_at = ?
+           WHERE id = ?`,
+          [blocked ? 1 : 0, cleanReason, blocked ? ts : null, ts, existing.id],
+        );
+      } else {
+        await sql.run(
+          `INSERT INTO users (platform, platform_user_id, username, first_name, phone, role, is_blocked, blocked_reason, blocked_at, created_at, updated_at)
+           VALUES (?, ?, '', 'Клиент', '', 'guest', ?, ?, ?, ?, ?)`,
+          [normPlatform, normId, blocked ? 1 : 0, cleanReason, blocked ? ts : null, ts, ts],
+        );
+      }
+      const updated = await sql.get(
+        `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
+        [normPlatform, normId],
+      );
+      return mapUserRow(updated);
     },
 
     async getUserById(userId) {
@@ -1187,6 +1380,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
       comment = '',
       items = [],
       allowStopped = false,
+      skipCustomerGuards = false,
       idempotencyKey = null,
     }) {
       if (!Array.isArray(items) || items.length === 0) {
@@ -1207,6 +1401,33 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
             const mapped = mapOrderRow(existing);
             mapped.deduplicated = true;
             return mapped;
+          }
+        }
+
+        if (source !== 'window' && !skipCustomerGuards) {
+          const userRow = userId
+            ? await tx.get(`SELECT * FROM users WHERE id = ?`, [userId])
+            : await tx.get(`SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`, [
+                String(platform || '').toLowerCase(),
+                String(platformUserId || ''),
+              ]);
+          if (userRow && userRow.is_blocked) {
+            const reasonSuffix = userRow.blocked_reason ? `: ${userRow.blocked_reason}` : '. Свяжитесь с точкой для уточнения.';
+            const err = new Error(`Ваш профиль заблокирован${reasonSuffix}`);
+            err.statusCode = 403;
+            throw err;
+          }
+
+          const activeCountRow = await tx.get(
+            `SELECT COUNT(*) AS cnt FROM orders
+             WHERE platform = ? AND platform_user_id = ? AND source != 'window'
+               AND status IN ('pending', 'preparing', 'ready')`,
+            [String(platform || '').toLowerCase(), String(platformUserId || '')],
+          );
+          if (Number(activeCountRow?.cnt || 0) >= 2) {
+            const err = new Error('У вас уже 2 активных заказа. Дождитесь выдачи, чтобы оформить новый');
+            err.statusCode = 409;
+            throw err;
           }
         }
 
@@ -1377,8 +1598,10 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
         const safeWait = [15, 30, 45].includes(Number(requestedWaitMinutes))
           ? Number(requestedWaitMinutes)
           : 15;
-        const estimatedReadyAt = new Date(Date.now() + safeWait * 60_000).toISOString();
+        const estimatedReadyAt = new Date(nowFn().getTime() + safeWait * 60_000).toISOString();
         const normPayment = normalizePaymentMethod(paymentMethod);
+        const cleanCustomerName = String(customerName || '').trim().slice(0, 80);
+        const cleanPhone = String(phone || '').trim().slice(0, 40);
 
         const inserted = await tx.run(
           `INSERT INTO orders (
@@ -1394,8 +1617,8 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
             userId,
             platform,
             String(platformUserId),
-            customerName || '',
-            phone || '',
+            cleanCustomerName,
+            cleanPhone,
             fulfillment === 'dine_in' ? 'dine_in' : 'pickup',
             normPayment,
             safeWait,
@@ -1410,6 +1633,17 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
             ts,
           ],
         );
+
+        if (source !== 'window' && !skipCustomerGuards && (cleanCustomerName || cleanPhone)) {
+          await tx.run(
+            `UPDATE users
+             SET saved_name = COALESCE(NULLIF(?, ''), saved_name),
+                 phone = COALESCE(NULLIF(?, ''), phone),
+                 updated_at = ?
+             WHERE platform = ? AND platform_user_id = ?`,
+            [cleanCustomerName, cleanPhone, ts, String(platform || '').toLowerCase(), String(platformUserId || '')],
+          );
+        }
 
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [inserted.lastInsertRowid]);
         const mapped = mapOrderRow(row);
@@ -1485,35 +1719,39 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
     async listOrdersPaginated({ status = 'all', source = 'all', dateFrom = null, dateTo = null, search = '', limit = 40, offset = 0 } = {}) {
       const conditions = [];
       const params = [];
-      if (status === 'active') conditions.push(`status IN ('pending', 'preparing')`);
+      if (status === 'active') conditions.push(`o.status IN ('pending', 'preparing')`);
       else if (status && status !== 'all') {
-        conditions.push(`status = ?`);
+        conditions.push(`o.status = ?`);
         params.push(status);
       }
       if (source && source !== 'all') {
-        conditions.push(`source = ?`);
+        conditions.push(`o.source = ?`);
         params.push(source);
       }
       if (dateFrom) {
-        conditions.push(`shift_date >= ?`);
+        conditions.push(`o.shift_date >= ?`);
         params.push(dateFrom);
       }
       if (dateTo) {
-        conditions.push(`shift_date <= ?`);
+        conditions.push(`o.shift_date <= ?`);
         params.push(dateTo);
       }
       const cleanSearch = String(search || '').trim();
       if (cleanSearch) {
-        conditions.push(`(CAST(order_number AS TEXT) LIKE ? OR LOWER(COALESCE(customer_name, '')) LIKE ? OR COALESCE(phone, '') LIKE ? OR LOWER(COALESCE(comment, '')) LIKE ?)`);
+        conditions.push(`(CAST(o.order_number AS TEXT) LIKE ? OR LOWER(COALESCE(o.customer_name, '')) LIKE ? OR COALESCE(o.phone, '') LIKE ? OR LOWER(COALESCE(o.comment, '')) LIKE ?)`);
         const pat = `%${cleanSearch.toLowerCase()}%`;
         params.push(pat, pat, pat, pat);
       }
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const countRow = await sql.get(`SELECT COUNT(*) AS cnt FROM orders ${whereClause}`, params);
+      const countRow = await sql.get(`SELECT COUNT(*) AS cnt FROM orders o ${whereClause}`, params);
       const safeLimit = Math.max(1, Math.min(200, Number(limit) || 40));
       const safeOffset = Math.max(0, Number(offset) || 0);
       const rows = await sql.all(
-        `SELECT * FROM orders ${whereClause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+        `SELECT o.*, u.is_blocked AS customer_is_blocked, u.blocked_reason AS customer_blocked_reason
+         FROM orders o
+         LEFT JOIN users u ON u.platform = o.platform AND u.platform_user_id = o.platform_user_id
+         ${whereClause}
+         ORDER BY o.created_at DESC, o.id DESC LIMIT ? OFFSET ?`,
         [...params, safeLimit, safeOffset],
       );
       return {
@@ -1540,11 +1778,11 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
           err.statusCode = 404;
           throw err;
         }
-        if (row.status === 'cancelled' || row.status === 'ready') {
+        if (row.status === 'cancelled' || row.status === 'ready' || row.status === 'issued') {
           return mapOrderRow(row);
         }
         const totalWait = Number(row.requested_wait_minutes) + Number(row.extra_delay_minutes);
-        const estimatedReadyAt = new Date(Date.now() + totalWait * 60_000).toISOString();
+        const estimatedReadyAt = new Date(nowFn().getTime() + totalWait * 60_000).toISOString();
         const acceptedAt = row.accepted_at || nowIso();
 
         await tx.run(
@@ -1563,12 +1801,12 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
           err.statusCode = 404;
           throw err;
         }
-        if (row.status === 'cancelled' || row.status === 'ready') {
+        if (row.status === 'cancelled' || row.status === 'ready' || row.status === 'issued') {
           return mapOrderRow(row);
         }
 
-        const baseTime = row.estimated_ready_at ? new Date(row.estimated_ready_at).getTime() : Date.now();
-        const shiftedTime = new Date(Math.max(baseTime, Date.now()) + extraMinutes * 60_000).toISOString();
+        const baseTime = row.estimated_ready_at ? new Date(row.estimated_ready_at).getTime() : nowFn().getTime();
+        const shiftedTime = new Date(Math.max(baseTime, nowFn().getTime()) + extraMinutes * 60_000).toISOString();
         await tx.run(
           `UPDATE orders SET extra_delay_minutes = extra_delay_minutes + ?, estimated_ready_at = ? WHERE id = ?`,
           [extraMinutes, shiftedTime, orderId],
@@ -1585,7 +1823,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
           err.statusCode = 404;
           throw err;
         }
-        if (row.status === 'cancelled') {
+        if (row.status === 'cancelled' || row.status === 'issued') {
           return {
             order: mapOrderRow(row),
             inventoryDeductedNow: false,
@@ -1929,6 +2167,76 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
       };
     },
 
+    async claimOverduePendingOrders({ olderThanMinutes = 5, now = nowFn() } = {}) {
+      const cutoffIso = new Date(now.getTime() - olderThanMinutes * 60_000).toISOString();
+      const ts = now.toISOString();
+      return sql.transaction(async (tx) => {
+        const candidates = await tx.all(
+          `SELECT id FROM orders
+           WHERE status = 'pending'
+             AND source != 'window'
+             AND pending_alert_sent_at IS NULL
+             AND created_at <= ?
+           ORDER BY id ASC`,
+          [cutoffIso],
+        );
+        const claimed = [];
+        for (const c of candidates) {
+          const upd = await tx.run(
+            `UPDATE orders SET pending_alert_sent_at = ?
+             WHERE id = ? AND status = 'pending' AND pending_alert_sent_at IS NULL`,
+            [ts, c.id],
+          );
+          if (Number(upd.changes || 0) > 0) {
+            const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [c.id]);
+            if (row) claimed.push(mapOrderRow(row));
+          }
+        }
+        return claimed;
+      });
+    },
+
+    async autoArchiveStaleReadyOrders({ olderThanHours = 4, now = nowFn() } = {}) {
+      const cutoffIso = new Date(now.getTime() - olderThanHours * 3_600_000).toISOString();
+      const ts = now.toISOString();
+      return sql.transaction(async (tx) => {
+        const candidates = await tx.all(
+          `SELECT id FROM orders
+           WHERE status = 'ready'
+             AND ((ready_at IS NOT NULL AND ready_at <= ?) OR (ready_at IS NULL AND created_at <= ?))
+           ORDER BY id ASC`,
+          [cutoffIso, cutoffIso],
+        );
+        const archived = [];
+        for (const c of candidates) {
+          const upd = await tx.run(
+            `UPDATE orders SET status = 'issued', auto_closed = 1, issued_at = ?
+             WHERE id = ? AND status = 'ready'`,
+            [ts, c.id],
+          );
+          if (Number(upd.changes || 0) > 0) {
+            const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [c.id]);
+            if (row) archived.push(mapOrderRow(row));
+          }
+        }
+        return archived;
+      });
+    },
+
+    async getDayBackupSummary(shiftDate = todayStr()) {
+      const row = await sql.get(
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_price_rub), 0) AS rev
+         FROM orders
+         WHERE shift_date = ? AND status != 'cancelled'`,
+        [shiftDate],
+      );
+      return {
+        shiftDate,
+        ordersCount: Number(row?.cnt || 0),
+        totalRevenueRub: Math.round(Number(row?.rev || 0)),
+      };
+    },
+
     async closeShift({ actorUserId = null, note = '', force = false, closeDate = null } = {}) {
       const targetDate = closeDate || todayStr();
       const status = await this.getShiftStatus();
@@ -1940,19 +2248,39 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
         };
       }
       const ts = nowIso();
-      await sql.run(
-        `UPDATE shifts
-         SET status = 'closed', closed_at = ?, closed_by_user_id = ?, close_note = ?
-         WHERE shift_date = ?`,
-        [ts, actorUserId, String(note || '').trim(), targetDate],
-      );
-      // Close any older lingering open shifts if explicitly forced on current close
-      if (force && !closeDate) {
-        await sql.run(
-          `UPDATE shifts SET status = 'closed', closed_at = ?, close_note = COALESCE(close_note, 'Автозакрытие со сменой') WHERE shift_date < ? AND status = 'open'`,
-          [ts, targetDate],
+      const autoArchivedOrders = await sql.transaction(async (tx) => {
+        await tx.run(
+          `UPDATE shifts
+           SET status = 'closed', closed_at = ?, closed_by_user_id = ?, close_note = ?
+           WHERE shift_date = ?`,
+          [ts, actorUserId, String(note || '').trim(), targetDate],
         );
-      }
+        // Close any older lingering open shifts if explicitly forced on current close
+        if (force && !closeDate) {
+          await tx.run(
+            `UPDATE shifts SET status = 'closed', closed_at = ?, close_note = COALESCE(close_note, 'Автозакрытие со сменой') WHERE shift_date < ? AND status = 'open'`,
+            [ts, targetDate],
+          );
+        }
+
+        // Auto-archive any lingering ready orders on shift close without re-deducting inventory
+        const readyRows = await tx.all(
+          `SELECT id FROM orders WHERE status = 'ready' AND shift_date <= ? ORDER BY id ASC`,
+          [targetDate],
+        );
+        const archived = [];
+        for (const r of readyRows) {
+          const upd = await tx.run(
+            `UPDATE orders SET status = 'issued', auto_closed = 1, issued_at = ? WHERE id = ? AND status = 'ready'`,
+            [ts, r.id],
+          );
+          if (Number(upd.changes || 0) > 0) {
+            const ordRow = await tx.get(`SELECT * FROM orders WHERE id = ?`, [r.id]);
+            if (ordRow) archived.push(mapOrderRow(ordRow));
+          }
+        }
+        return archived;
+      });
       if (blackBox) {
         const ingredients = await this.listIngredients();
         blackBox.captureSnapshot({
@@ -1962,7 +2290,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackB
           ingredients,
         });
       }
-      return { ok: true, shiftDate: targetDate, closedAt: ts };
+      return { ok: true, shiftDate: targetDate, closedAt: ts, autoArchivedOrders };
     },
 
     async getEveningReport({ dateFrom = null, dateTo = null } = {}) {

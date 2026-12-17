@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   AddonItem,
   CartDrinkLine,
@@ -27,6 +27,7 @@ function makeCheckoutKey(): string {
 interface CartState {
   shawarmaLines: CartShawarmaLine[];
   drinkLines: CartDrinkLine[];
+  customerName: string;
   phone: string;
   comment: string;
   fulfillment: FulfillmentMethod;
@@ -45,6 +46,9 @@ interface CartActions {
   ) => void;
   updateShawarmaQty: (key: string, delta: number) => void;
   toggleDrinkQty: (drink: DrinkItem, delta: number) => void;
+  replaceCartFromRepeat: (shawarmaLines: CartShawarmaLine[], drinkLines: CartDrinkLine[]) => void;
+  applyProfileDefaults: (profile: { customerName?: string; phone?: string }) => void;
+  setCustomerName: (name: string) => void;
   setPhone: (phone: string) => void;
   setComment: (comment: string) => void;
   setFulfillment: (method: FulfillmentMethod) => void;
@@ -78,6 +82,7 @@ export function CartProvider({
 }) {
   const [shawarmaLines, setShawarmaLines] = useState<CartShawarmaLine[]>([]);
   const [drinkLines, setDrinkLines] = useState<CartDrinkLine[]>([]);
+  const [customerName, setCustomerNameState] = useState('');
   const [phone, setPhoneState] = useState('');
   const [comment, setCommentState] = useState('');
   const [fulfillment, setFulfillmentState] = useState<FulfillmentMethod>('pickup');
@@ -86,6 +91,8 @@ export function CartProvider({
   const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState<string>(() => makeCheckoutKey());
   const [submittedOrder, setSubmittedOrder] = useState<SubmittedOrder | null>(null);
   const [orderCounter, setOrderCounter] = useState(104);
+  const nameDirtyRef = useRef(false);
+  const phoneDirtyRef = useRef(false);
 
   useEffect(() => {
     setReadyMinutesState(defaultWaitMinutes);
@@ -167,9 +174,40 @@ export function CartProvider({
     [rotateIdempotencyKey],
   );
 
+  const setCustomerName = useCallback(
+    (nextName: string) => {
+      nameDirtyRef.current = true;
+      setCustomerNameState(nextName);
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
+
   const setPhone = useCallback(
     (nextPhone: string) => {
+      phoneDirtyRef.current = true;
       setPhoneState(nextPhone);
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
+
+  const applyProfileDefaults = useCallback(
+    (profile: { customerName?: string; phone?: string }) => {
+      if (!nameDirtyRef.current && profile.customerName) {
+        setCustomerNameState((prev) => prev || profile.customerName || '');
+      }
+      if (!phoneDirtyRef.current && profile.phone) {
+        setPhoneState((prev) => prev || profile.phone || '');
+      }
+    },
+    [],
+  );
+
+  const replaceCartFromRepeat = useCallback(
+    (nextShawarmaLines: CartShawarmaLine[], nextDrinkLines: CartDrinkLine[]) => {
+      setShawarmaLines(nextShawarmaLines);
+      setDrinkLines(nextDrinkLines);
       rotateIdempotencyKey();
     },
     [rotateIdempotencyKey],
@@ -277,35 +315,39 @@ export function CartProvider({
   }, [rotateIdempotencyKey]);
 
   return (
-    <CartContext
-      value={{
-        state: {
-          shawarmaLines,
-          drinkLines,
-          phone,
-          comment,
-          fulfillment,
-          paymentMethod,
-          readyMinutes,
-          checkoutIdempotencyKey,
-          submittedOrder,
-        },
-        actions: {
-          addShawarma,
-          updateShawarmaQty,
-          toggleDrinkQty,
-          setPhone,
-          setComment,
-          setFulfillment,
-          setPaymentMethod,
-          setReadyMinutes,
-          completeOrderSubmission,
-          resetSubmittedOrder,
-          clearCart,
-        },
-        meta: summary,
-      }}
-    >
+      <CartContext
+        value={{
+          state: {
+            shawarmaLines,
+            drinkLines,
+            customerName,
+            phone,
+            comment,
+            fulfillment,
+            paymentMethod,
+            readyMinutes,
+            checkoutIdempotencyKey,
+            submittedOrder,
+          },
+          actions: {
+            addShawarma,
+            updateShawarmaQty,
+            toggleDrinkQty,
+            replaceCartFromRepeat,
+            applyProfileDefaults,
+            setCustomerName,
+            setPhone,
+            setComment,
+            setFulfillment,
+            setPaymentMethod,
+            setReadyMinutes,
+            completeOrderSubmission,
+            resetSubmittedOrder,
+            clearCart,
+          },
+          meta: summary,
+        }}
+      >
       {children}
     </CartContext>
   );

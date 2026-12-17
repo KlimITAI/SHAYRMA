@@ -166,11 +166,18 @@ const ORDER_MIGRATION_COLUMNS = [
   ['shift_id', 'INTEGER'],
   ['cancel_stock_action', 'TEXT'],
   ['cost_total_kopeks', 'INTEGER NOT NULL DEFAULT 0'],
+  ['pending_alert_sent_at', 'TEXT'],
+  ['auto_closed', 'INTEGER NOT NULL DEFAULT 0'],
+  ['issued_at', 'TEXT'],
 ];
 
 const USER_MIGRATION_COLUMNS = [
   ['linked_telegram_id', 'TEXT'],
   ['linked_max_id', 'TEXT'],
+  ['saved_name', 'TEXT'],
+  ['is_blocked', 'INTEGER NOT NULL DEFAULT 0'],
+  ['blocked_reason', 'TEXT'],
+  ['blocked_at', 'TEXT'],
 ];
 
 async function applyAdditiveColumns(sql, tableName, columns) {
@@ -200,6 +207,7 @@ export async function ensureSchemaMigrations(sql) {
   const postMigrationIndexes = [
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency ON orders (idempotency_key)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_shift_id ON orders (shift_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_orders_status_ready ON orders (status, ready_at)`,
     `CREATE INDEX IF NOT EXISTS idx_users_linked_tg ON users (linked_telegram_id)`,
     `CREATE INDEX IF NOT EXISTS idx_users_linked_max ON users (linked_max_id)`,
   ];

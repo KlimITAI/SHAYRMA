@@ -6,30 +6,40 @@ import path from 'node:path';
  */
 export function createVersionResolver({ frontendDistDir, config, fetchFn = globalThis.fetch }) {
   const startupTimestamp = String(config?.buildTimestamp || Date.now());
+  let cachedLocal = null;
+  let cachedLocalAt = 0;
   let cachedRemote = null;
   let cachedRemoteAt = 0;
 
   function readLocalBuildInfo() {
+    const now = Date.now();
+    if (cachedLocal && now - cachedLocalAt < 10_000) {
+      return cachedLocal;
+    }
     if (frontendDistDir) {
       try {
         const manifestPath = path.join(frontendDistDir, 'version.json');
         if (fs.existsSync(manifestPath)) {
           const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
           if (parsed?.version && parsed?.buildTimestamp) {
-            return {
+            cachedLocal = {
               version: String(parsed.version),
               buildTimestamp: String(parsed.buildTimestamp),
             };
+            cachedLocalAt = now;
+            return cachedLocal;
           }
         }
       } catch {
         // Fallback to startup timestamp if dist manifest is malformed or mid-build
       }
     }
-    return {
+    cachedLocal = {
       version: `v.1.0.${startupTimestamp}`,
       buildTimestamp: startupTimestamp,
     };
+    cachedLocalAt = now;
+    return cachedLocal;
   }
 
   function resolveRemoteManifestUrl() {
@@ -85,8 +95,13 @@ export function createVersionResolver({ frontendDistDir, config, fetchFn = globa
     return cachedRemote || localInfo;
   }
 
+  function getCachedVersionInfo() {
+    return cachedRemote || readLocalBuildInfo();
+  }
+
   return {
     readLocalBuildInfo,
     getActiveVersionInfo,
+    getCachedVersionInfo,
   };
 }

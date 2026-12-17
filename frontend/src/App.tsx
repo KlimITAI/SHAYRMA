@@ -56,7 +56,7 @@ import {
   preloadKitchenAudio,
   unlockKitchenAudio,
 } from './utils/kitchenAudio';
-import { getShopScheduleDisplay } from './utils/menuLogic';
+import { buildRepeatOrderCart, getShopScheduleDisplay, resolveActiveOnlinePause } from './utils/menuLogic';
 import {
   ensureMiniAppSdkReady,
   getPlatformAuthPayload,
@@ -108,10 +108,14 @@ function AppShell({
   const [audioUnlocked, setAudioUnlocked] = useState(() => isKitchenAudioUnlocked());
   const [flashBannerText, setFlashBannerText] = useState<string | null>(null);
   const [incomingFlashActive, setIncomingFlashActive] = useState(false);
+  const [overdueOrderIds, setOverdueOrderIds] = useState<number[]>([]);
+  const [repeatToast, setRepeatToast] = useState<string | null>(null);
+  const [pauseNowMs, setPauseNowMs] = useState(() => Date.now());
   const playedOrderIdsRef = useRef<Set<number>>(new Set());
   const pendingOrderSoundRef = useRef(false);
   const flashTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
+  const repeatToastTimerRef = useRef<number | null>(null);
   const kitchenInitializedRef = useRef(false);
   const audioEnabledRef = useRef(audioEnabled);
   audioEnabledRef.current = audioEnabled;
@@ -349,8 +353,24 @@ function AppShell({
     return () => {
       if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
       if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+      if (repeatToastTimerRef.current !== null) window.clearTimeout(repeatToastTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
+    actions.applyProfileDefaults({
+      customerName: authUser.savedName || authUser.firstName || '',
+      phone: authUser.phone || '',
+    });
+  }, [actions, authUser]);
+
+  const activePauseCheck = resolveActiveOnlinePause(settings, pauseNowMs);
+  useEffect(() => {
+    if (!activePauseCheck.paused || activePauseCheck.indefinite) return;
+    const id = window.setInterval(() => setPauseNowMs(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, [activePauseCheck.indefinite, activePauseCheck.paused]);
 
   useEffect(() => {
     let lastErrorAt = 0;
@@ -407,10 +427,40 @@ function AppShell({
           return;
         }
         if (msg.event === 'settings:updated') {
-          const wait = (msg.payload as { waitMinutes?: ReadyTimeMinutes })?.waitMinutes;
-          if (wait) {
-            setSettings((prev) => (prev ? { ...prev, waitMinutes: wait } : prev));
-            onDefaultWaitChanged(wait);
+          const payload = msg.payload as { settings?: ShopSettings; waitMinutes?: ReadyTimeMinutes };
+          if (payload?.settings) {
+            setSettings(payload.settings);
+            onDefaultWaitChanged(payload.settings.waitMinutes);
+            setPauseNowMs(Date.now());
+          } else if (payload?.waitMinutes) {
+            setSettings((prev) => (prev ? { ...prev, waitMinutes: payload.waitMinutes! } : prev));
+            onDefaultWaitChanged(payload.waitMinutes);
+          }
+        } else if (msg.event === 'user:updated') {
+          const updatedUser = (msg.payload as { user?: AuthUser })?.user;
+          if (updatedUser && authUserRef.current && updatedUser.id === authUserRef.current.id) {
+            setAuthUser(updatedUser);
+          }
+        } else if (msg.event === 'order:overdue') {
+          const overdueOrder = (msg.payload as { order?: BackendOrder })?.order;
+          const currentUser = authUserRef.current;
+          if (overdueOrder && currentUser && (currentUser.role === 'cook' || currentUser.role === 'admin')) {
+            setOverdueOrderIds((prev) => (prev.includes(overdueOrder.id) ? prev : [...prev, overdueOrder.id]));
+            setFlashBannerText(`⚠️ Заказ #${overdueOrder.orderNumber} висит непринятым больше 5 минут!`);
+            setIncomingFlashActive(true);
+            if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+            if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+            flashTimerRef.current = window.setTimeout(() => {
+              setFlashBannerText(null);
+              flashTimerRef.current = null;
+            }, 9000);
+            pulseTimerRef.current = window.setTimeout(() => {
+              setIncomingFlashActive(false);
+              pulseTimerRef.current = null;
+            }, 5000);
+            if (audioEnabledRef.current) {
+              void playKitchenOrderChime();
+            }
           }
         } else if (msg.event === 'catalog:updated') {
           void refreshBootstrap().catch(() => undefined);
@@ -420,6 +470,10 @@ function AppShell({
         } else if (msg.event === 'order:created' || msg.event === 'order:updated') {
           const order = (msg.payload as { order?: BackendOrder })?.order;
           if (!order) return;
+
+          if (order.status !== 'pending') {
+            setOverdueOrderIds((prev) => prev.filter((id) => id !== order.id));
+          }
 
           const currentUser = authUserRef.current;
           if (
@@ -611,6 +665,7 @@ function AppShell({
     ];
 
     const res = await apiClient.createOrder({
+      customerName: state.customerName.trim() || undefined,
       phone: state.phone,
       fulfillment: state.fulfillment,
       paymentMethod: state.paymentMethod,
@@ -620,6 +675,15 @@ function AppShell({
       items,
     });
 
+    setAuthUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            savedName: state.customerName.trim() || prev.savedName,
+            phone: state.phone.trim() || prev.phone,
+          }
+        : prev,
+    );
     setMyOrders((prev) => [res.order, ...prev.filter((o) => o.id !== res.order.id)]);
     actions.completeOrderSubmission({
       orderNumber: res.order.orderNumber,
@@ -629,6 +693,51 @@ function AppShell({
       source: res.order.source,
     });
   };
+
+  const showRepeatNotice = useCallback((text: string) => {
+    setRepeatToast(text);
+    if (repeatToastTimerRef.current !== null) {
+      window.clearTimeout(repeatToastTimerRef.current);
+    }
+    repeatToastTimerRef.current = window.setTimeout(() => {
+      setRepeatToast(null);
+      repeatToastTimerRef.current = null;
+    }, 6500);
+  }, []);
+
+  const handleRepeatOrder = useCallback(
+    (order: BackendOrder) => {
+      const built = buildRepeatOrderCart(order, menuItems, addons, drinks);
+      if (built.addedCount > 0) {
+        actions.replaceCartFromRepeat(built.shawarmaLines, built.drinkLines);
+        setIsMyOrdersOpen(false);
+        setIsCartOpen(true);
+      }
+      if (built.skippedItems.length > 0) {
+        const listStr = built.skippedItems.join(', ');
+        showRepeatNotice(
+          built.addedCount === 0
+            ? `Позиции из заказа #${order.orderNumber} сейчас недоступны: ${listStr}`
+            : `Не добавилось (нет в меню или на стопе): ${listStr}`,
+        );
+      } else if (built.addedCount > 0) {
+        showRepeatNotice(`Корзина заполнена по заказу #${order.orderNumber} с актуальными ценами`);
+      }
+    },
+    [actions, addons, drinks, menuItems, showRepeatNotice],
+  );
+
+  const handleSetOnlinePause = useCallback(
+    async (opts: { minutes?: number | null; indefinite?: boolean; active?: boolean; reason?: string }) => {
+      const res =
+        opts.active === false
+          ? await apiClient.clearOnlinePause()
+          : await apiClient.setOnlinePause(opts);
+      setSettings(res.settings);
+      setPauseNowMs(Date.now());
+    },
+    [],
+  );
 
   const handleAdminPasscodeLogin = async (passcode: string) => {
     void unlockKitchenAudio().then((ok) => {
@@ -679,12 +788,17 @@ function AppShell({
     );
   }
 
+  const activeMyOrdersCount = myOrders.filter(
+    (o) => o.status === 'pending' || o.status === 'preparing' || o.status === 'ready',
+  ).length;
+
   return (
     <div className={outerShellClass}>
       <div className={frameClass}>
         <Header
           cartItemsCount={meta.totalItemsCount}
           myOrdersCount={myOrders.length}
+          activeOrdersCount={activeMyOrdersCount}
           role={role}
           activeView={activeView}
           schedule={schedule}
@@ -694,10 +808,36 @@ function AppShell({
           onOpenMyOrders={() => setIsMyOrdersOpen(true)}
         />
 
+        {repeatToast ? (
+          <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-2xl border border-[#E5A93C]/50 bg-[#E5A93C]/15 px-3.5 py-2.5 text-[12.5px] font-semibold text-[#F7F2EA]">
+            <span>{repeatToast}</span>
+            <button
+              type="button"
+              onClick={() => setRepeatToast(null)}
+              className="shrink-0 cursor-pointer rounded-lg px-2 py-0.5 text-[11px] font-bold text-[#E5A93C] hover:bg-white/10"
+            >
+              Ок
+            </button>
+          </div>
+        ) : null}
+
         {activeView === 'storefront' ? (
           <>
             <main className="flex-1 pb-6">
-              {schedule && !schedule.isAcceptingOnlineOrders ? (
+              {authUser?.isBlocked ? (
+                <div className="mx-4 mt-3 flex items-start gap-2.5 rounded-2xl border border-[#C8232C]/60 bg-[#C8232C]/15 px-3.5 py-2.5 text-[12.5px] text-[#FFB2B6]">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF7A80]" aria-hidden="true" />
+                  <span>
+                    Ваш профиль заблокирован
+                    {authUser.blockedReason ? `: ${authUser.blockedReason}` : '. Для уточнения свяжитесь с точкой.'}
+                  </span>
+                </div>
+              ) : activePauseCheck.paused ? (
+                <div className="mx-4 mt-3 flex items-start gap-2.5 rounded-2xl border border-[#C8232C]/60 bg-[#C8232C]/18 px-3.5 py-2.5 text-[12.5px] font-semibold text-[#FFB2B6]">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF7A80]" aria-hidden="true" />
+                  <span>{activePauseCheck.bannerText}</span>
+                </div>
+              ) : schedule && !schedule.isAcceptingOnlineOrders ? (
                 <div className="mx-4 mt-3 flex items-start gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/12 px-3.5 py-2.5 text-[12.5px] text-amber-200">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
                   <span>{schedule.blockedReason}</span>
@@ -757,6 +897,8 @@ function AppShell({
                 refreshKey={inventoryRefreshKey + catalogRefreshKey}
                 orders={kitchenOrders}
                 waitMinutes={waitMinutes}
+                settings={settings}
+                overdueOrderIds={overdueOrderIds}
                 menuItems={menuItems}
                 addons={addons}
                 drinks={drinks}
@@ -777,6 +919,7 @@ function AppShell({
                   setSettings((prev) => (prev ? { ...prev, waitMinutes: res.waitMinutes } : prev));
                   onDefaultWaitChanged(res.waitMinutes);
                 }}
+                onSetOnlinePause={handleSetOnlinePause}
                 onToggleStopList={async (kind, id, inStopList) => {
                   await apiClient.toggleStopList(kind, id, inStopList);
                   await refreshBootstrap();
@@ -827,7 +970,14 @@ function AppShell({
                 ordersRefreshKey={ordersRefreshKey}
                 inventoryRefreshKey={inventoryRefreshKey}
                 catalogRefreshKey={catalogRefreshKey}
+                settings={settings}
                 isEnvSuperAdmin={Boolean(authUser?.isEnvSuperAdmin)}
+                onSetOnlinePause={handleSetOnlinePause}
+                onSettingsUpdated={(nextSettings) => {
+                  setSettings(nextSettings);
+                  onDefaultWaitChanged(nextSettings.waitMinutes);
+                  setPauseNowMs(Date.now());
+                }}
                 onCreateFakeTestOrder={handleFakeTestOrder}
                 onCatalogChanged={async () => {
                   await refreshBootstrap();
@@ -871,6 +1021,8 @@ function AppShell({
             drinksCatalog={drinks}
             platform={platform}
             schedule={schedule}
+            settings={settings}
+            authUser={authUser}
             onSubmitOrder={handleSubmitCustomerOrder}
             onClose={closeCart}
             onBrowseMenu={scrollToMenu}
@@ -879,6 +1031,7 @@ function AppShell({
           <MyOrdersModal
             isOpen={isMyOrdersOpen}
             orders={myOrders}
+            onRepeatOrder={handleRepeatOrder}
             onClose={closeMyOrders}
           />
 

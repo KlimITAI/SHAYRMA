@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Armchair,
@@ -12,19 +12,27 @@ import {
   Plus,
   ShoppingBag,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import { DRINK_ITEMS, READY_TIME_OPTIONS, SPOT_ADDRESS } from '../data/menu';
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import { useCart } from '../state/CartContext';
-import type { DrinkItem, MiniAppPlatform, ShopSchedule } from '../types/menu';
-import { calculateItemTotal, formatPriceRub, isValidPhoneNumber } from '../utils/menuLogic';
+import type { AuthUser, DrinkItem, MiniAppPlatform, ShopSchedule, ShopSettings } from '../types/menu';
+import {
+  calculateItemTotal,
+  formatPriceRub,
+  isValidPhoneNumber,
+  resolveActiveOnlinePause,
+} from '../utils/menuLogic';
 
 interface CartSheetProps {
   isOpen: boolean;
   drinksCatalog?: readonly DrinkItem[];
   platform?: MiniAppPlatform;
   schedule?: ShopSchedule | null;
+  settings?: ShopSettings | null;
+  authUser?: AuthUser | null;
   onSubmitOrder: () => Promise<void>;
   onClose: () => void;
   onBrowseMenu: () => void;
@@ -35,6 +43,8 @@ export function CartSheet({
   drinksCatalog = DRINK_ITEMS,
   platform = 'web',
   schedule = null,
+  settings = null,
+  authUser = null,
   onSubmitOrder,
   onClose,
   onBrowseMenu,
@@ -45,6 +55,8 @@ export function CartSheet({
       drinksCatalog={drinksCatalog}
       platform={platform}
       schedule={schedule}
+      settings={settings}
+      authUser={authUser}
       onSubmitOrder={onSubmitOrder}
       onClose={onClose}
       onBrowseMenu={onBrowseMenu}
@@ -56,6 +68,8 @@ function CartSheetBody({
   drinksCatalog,
   platform,
   schedule,
+  settings,
+  authUser,
   onSubmitOrder,
   onClose,
   onBrowseMenu,
@@ -63,6 +77,8 @@ function CartSheetBody({
   drinksCatalog: readonly DrinkItem[];
   platform: MiniAppPlatform;
   schedule: ShopSchedule | null;
+  settings: ShopSettings | null;
+  authUser: AuthUser | null;
   onSubmitOrder: () => Promise<void>;
   onClose: () => void;
   onBrowseMenu: () => void;
@@ -71,6 +87,7 @@ function CartSheetBody({
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
 
@@ -80,17 +97,31 @@ function CartSheetBody({
     initialFocusRef: closeBtnRef,
   });
 
+  const pauseState = resolveActiveOnlinePause(settings, nowMs);
+  useEffect(() => {
+    if (!pauseState.paused || pauseState.indefinite) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, [pauseState.indefinite, pauseState.paused]);
+
   const getDrinkQty = (drinkId: string) =>
     state.drinkLines.find((line) => line.drink.id === drinkId)?.quantity ?? 0;
 
   const isPhoneRequired = platform === 'web';
-  const isAcceptingOnline = schedule ? schedule.isAcceptingOnlineOrders : true;
+  const isBlockedProfile = Boolean(authUser?.isBlocked);
+  const isAcceptingOnline =
+    (schedule ? schedule.isAcceptingOnlineOrders : true) && !pauseState.paused && !isBlockedProfile;
+  const blockedMessage = isBlockedProfile
+    ? `Ваш профиль заблокирован${authUser?.blockedReason ? `: ${authUser.blockedReason}` : ''}`
+    : pauseState.paused
+      ? pauseState.bannerText
+      : schedule?.blockedReason;
   const displayedDrinks = drinksCatalog;
 
   const handleConfirm = async () => {
     setSubmitError(null);
     if (!isAcceptingOnline) {
-      setSubmitError(schedule?.blockedReason || 'Онлайн-заказы сейчас закрыты');
+      setSubmitError(blockedMessage || 'Онлайн-заказы сейчас закрыты');
       return;
     }
 
@@ -436,6 +467,33 @@ function CartSheetBody({
               </div>
             </div>
 
+            {/* Customer name */}
+            <div>
+              <label
+                htmlFor="order-customer-name"
+                className="mb-1.5 flex items-center justify-between text-[14px] font-bold text-[#F7F2EA]"
+              >
+                <span>Ваше имя</span>
+                <span className="text-[11.5px] font-normal text-[#9B9184]">Сохранится для следующих заказов</span>
+              </label>
+              <div className="relative">
+                <User
+                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9B9184]"
+                  aria-hidden="true"
+                />
+                <input
+                  id="order-customer-name"
+                  type="text"
+                  autoComplete="name"
+                  maxLength={60}
+                  value={state.customerName}
+                  onChange={(event) => actions.setCustomerName(event.target.value)}
+                  placeholder="Например, Алексей"
+                  className="min-h-[46px] w-full rounded-xl bg-[#141210] py-2.5 pr-3.5 pl-10 text-[15px] text-white placeholder-[#70675D] focus:outline-none focus:ring-2 focus:ring-[#E5A93C]"
+                />
+              </div>
+            </div>
+
             {/* Phone number */}
             <div>
               <label
@@ -521,7 +579,7 @@ function CartSheetBody({
             {!isAcceptingOnline || submitError ? (
               <div className="flex items-start gap-2 rounded-xl bg-[#C8232C]/15 p-3 text-[12.5px] text-[#FFB2B6]">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF7A80]" aria-hidden="true" />
-                <span>{submitError || schedule?.blockedReason}</span>
+                <span>{submitError || blockedMessage}</span>
               </div>
             ) : null}
 

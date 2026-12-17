@@ -12,6 +12,7 @@ export function createAdminRoutes({
   notifications = null,
   blackBox = null,
   backupService = null,
+  config = null,
 }) {
   const router = Router();
   router.use(requireRole('admin'));
@@ -74,11 +75,36 @@ export function createAdminRoutes({
       dateFrom: closeResult.shiftDate,
       dateTo: closeResult.shiftDate,
     });
+    for (const archivedOrder of closeResult.autoArchivedOrders || []) {
+      hub.broadcastToStaff('order:updated', { order: archivedOrder });
+      if (archivedOrder.source !== 'window' && archivedOrder.platform && archivedOrder.platformUserId) {
+        hub.sendToUser(archivedOrder.platform, archivedOrder.platformUserId, 'order:updated', { order: archivedOrder });
+      }
+    }
+    if (backupService && config?.backupChatId) {
+      void backupService
+        .exportBackupToTelegram({
+          reason: 'shift_close',
+          targetChatId: config.backupChatId,
+          captionMeta: {
+            shiftDate: closeResult.shiftDate,
+            ordersCount: report?.revenue?.ordersCount || 0,
+            totalRevenueRub: report?.revenue?.totalRevenueRub || 0,
+          },
+        })
+        .catch(() => undefined);
+    }
     if (notifications) {
       void notifications.notifyAdminsEvent(`🔒 Смена ${closeResult.shiftDate} закрыта.\n\n${report.summaryText}`);
     }
     hub.broadcastToStaff('inventory:updated', { mode: 'shift-close' });
-    return res.json({ ok: true, ...closeResult, backup: backupInfo ? { fileName: backupInfo.fileName } : null, report });
+    return res.json({
+      ok: true,
+      ...closeResult,
+      autoArchivedCount: (closeResult.autoArchivedOrders || []).length,
+      backup: backupInfo ? { fileName: backupInfo.fileName } : null,
+      report,
+    });
   });
 
   router.get('/inventory/report', async (req, res) => {
@@ -315,6 +341,42 @@ export function createAdminRoutes({
     return res.json({ ok: true });
   });
 
+  router.patch('/settings/large-order-threshold', async (req, res) => {
+    const threshold = await db.setLargeOrderThreshold(req.body?.thresholdRub);
+    const settings = await db.getShopSettings();
+    hub.broadcastAll('settings:updated', { settings });
+    return res.json({ largeOrderThresholdRub: threshold, settings });
+  });
+
+  router.get('/customers', async (req, res) => {
+    const {
+      search = '',
+      blockedOnly = 'false',
+      limit = '100',
+      offset = '0',
+    } = req.query;
+    const customers = await db.listCustomers({
+      search: String(search || ''),
+      blockedOnly: String(blockedOnly) === 'true',
+      limit: Number.parseInt(String(limit), 10) || 100,
+      offset: Number.parseInt(String(offset), 10) || 0,
+    });
+    res.json({ customers });
+  });
+
+  router.patch('/customers/:platform/:platformUserId/block', async (req, res) => {
+    const blocked = Boolean(req.body?.blocked);
+    const reason = String(req.body?.reason || '').trim();
+    const user = await db.setCustomerBlocked({
+      platform: req.params.platform,
+      platformUserId: req.params.platformUserId,
+      blocked,
+      reason,
+    });
+    hub.sendToUser(user.platform, user.platformUserId, 'user:updated', { user });
+    res.json({ user });
+  });
+
   router.get('/staff', async (_req, res) => {
     const staff = await db.listStaffDirectory();
     res.json({ staff });
@@ -518,14 +580,17 @@ export function createAdminRoutes({
     if (!backupService || !notifications) {
       return res.status(400).json({ error: 'Отправка бэкапа в Telegram недоступна' });
     }
-    const created = await backupService.createBackup('telegram');
-    const buf = fs.readFileSync(created.fullPath);
-    const sent = await notifications.sendDocumentToTelegramAdmins({
-      filename: created.fileName,
-      buffer: buf,
-      caption: `💾 Бэкап базы данных «Любо-Шаурма» (${Math.round(created.sizeBytes / 1024)} КБ)`,
+    const exported = await backupService.exportBackupToTelegram({
+      reason: 'manual',
+      targetChatId: config?.backupChatId || null,
+      forceAdminsFallback: true,
     });
-    return res.json({ ok: true, sentCount: sent.sentCount, fileName: created.fileName });
+    return res.json({
+      ok: true,
+      sentCount: exported.sentCount,
+      fileName: exported.fileName,
+      blackBoxIncluded: exported.blackBoxIncluded,
+    });
   });
 
   router.post('/clean-start', requireEnvSuperAdmin, async (req, res) => {

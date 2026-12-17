@@ -4,6 +4,7 @@ import type {
   AuthUser,
   BackendOrder,
   BlackBoxStatusResponse,
+  CustomerProfileRow,
   DrinkItem,
   EveningReport,
   IngredientStock,
@@ -210,6 +211,7 @@ export const apiClient = {
   getMyOrders: () => apiRequest<{ orders: BackendOrder[] }>('/api/orders/my'),
 
   createOrder: (body: {
+    customerName?: string;
     phone: string;
     fulfillment: 'pickup' | 'dine_in';
     paymentMethod?: PaymentMethod;
@@ -252,6 +254,51 @@ export const apiClient = {
       method: 'PATCH',
       body: JSON.stringify({ waitMinutes }),
     }),
+
+  setOnlinePause: (body: {
+    minutes?: number | null;
+    indefinite?: boolean;
+    active?: boolean;
+    reason?: string;
+  }) =>
+    apiRequest<{ settings: ShopSettings }>('/api/kitchen/online-pause', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  clearOnlinePause: () =>
+    apiRequest<{ settings: ShopSettings }>('/api/kitchen/online-pause', {
+      method: 'DELETE',
+    }),
+
+  setLargeOrderThreshold: (thresholdRub: number) =>
+    apiRequest<{ largeOrderThresholdRub: number; settings: ShopSettings }>(
+      '/api/admin/settings/large-order-threshold',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ thresholdRub }),
+      },
+    ),
+
+  getAdminCustomers: (params: { search?: string; blockedOnly?: boolean } = {}) => {
+    const query = new URLSearchParams();
+    if (params.search) query.set('search', params.search);
+    if (params.blockedOnly) query.set('blockedOnly', 'true');
+    return apiRequest<{ customers: CustomerProfileRow[] }>(`/api/admin/customers?${query.toString()}`);
+  },
+
+  setCustomerBlocked: (
+    platform: string,
+    platformUserId: string,
+    body: { blocked: boolean; reason?: string },
+  ) =>
+    apiRequest<{ user: AuthUser }>(
+      `/api/admin/customers/${encodeURIComponent(platform)}/${encodeURIComponent(platformUserId)}/block`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    ),
 
   toggleStopList: (kind: 'menu' | 'addon' | 'drink', id: string, inStopList: boolean) =>
     apiRequest<{ ok: boolean }>('/api/kitchen/stop-list', {

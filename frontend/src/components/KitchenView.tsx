@@ -7,6 +7,7 @@ import {
   Check,
   Clock,
   FlaskConical,
+  Phone,
   Plus,
   Smartphone,
   Timer,
@@ -29,12 +30,14 @@ import type {
   PaymentMethod,
   ReadyTimeMinutes,
   ShawarmaItem,
+  ShopSettings,
   UserRole,
 } from '../types/menu';
 import { formatPriceRub } from '../utils/menuLogic';
 import { CookStockModal } from './kitchen/CookStockModal';
 import { CookTechCardsTab } from './kitchen/CookTechCardsTab';
 import { RecipeSheetModal } from './kitchen/RecipeSheetModal';
+import { OnlinePauseControl } from './OnlinePauseControl';
 import { StopListModal } from './StopListModal';
 import { WindowOrderModal } from './WindowOrderModal';
 
@@ -43,6 +46,8 @@ interface KitchenViewProps {
   refreshKey?: number;
   orders: BackendOrder[];
   waitMinutes: ReadyTimeMinutes;
+  settings?: ShopSettings | null;
+  overdueOrderIds?: number[];
   menuItems: readonly ShawarmaItem[];
   addons: readonly AddonItem[];
   drinks: readonly DrinkItem[];
@@ -54,6 +59,7 @@ interface KitchenViewProps {
   onToggleAudio: () => void;
   onTestAudio: () => Promise<void>;
   onChangeWaitTime: (minutes: ReadyTimeMinutes) => Promise<void>;
+  onSetOnlinePause?: (opts: { minutes?: number | null; indefinite?: boolean; active?: boolean; reason?: string }) => Promise<void>;
   onToggleStopList: (kind: 'menu' | 'addon' | 'drink', id: string, inStopList: boolean) => Promise<void>;
   onCreateWindowOrder: Parameters<typeof WindowOrderModal>[0]['onCreate'];
   onCreateFakeTestOrder: () => Promise<void>;
@@ -94,6 +100,8 @@ function formatArrivalClock(createdAtIso: string): string {
 interface KitchenOrderCardProps {
   order: BackendOrder;
   nowMs: number;
+  largeOrderThresholdRub: number;
+  isOverdue: boolean;
   busy: boolean;
   isConfirmingCancel: boolean;
   onSelectRecipe: (line: BackendOrderLine) => void;
@@ -108,6 +116,8 @@ interface KitchenOrderCardProps {
 const KitchenOrderCard = memo(function KitchenOrderCard({
   order,
   nowMs,
+  largeOrderThresholdRub,
+  isOverdue,
   busy,
   isConfirmingCancel,
   onSelectRecipe,
@@ -121,13 +131,18 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
   const sourceBadge = SOURCE_BADGES[order.source];
   const totalWait = order.requestedWaitMinutes + (order.extraDelayMinutes || 0);
   const paymentLabel = order.paymentMethod ? PAYMENT_LABELS[order.paymentMethod] : null;
+  const isLargeOrder =
+    order.source !== 'window' && Number(order.totalPriceRub || 0) >= largeOrderThresholdRub;
+  const telDigits = String(order.phone || '').replace(/[^\d+]/g, '');
 
   return (
     <article
       className={
-        order.status === 'pending'
-          ? 'flex flex-col justify-between rounded-2xl border-2 border-[#E5A93C] bg-[#1C1A18] p-4 shadow-lg'
-          : 'flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#1C1A18] p-4'
+        isOverdue && order.status === 'pending'
+          ? 'flex flex-col justify-between rounded-2xl border-2 border-[#C8232C] bg-[#1C1A18] p-4 shadow-lg ring-2 ring-[#C8232C]/55 animate-pulse'
+          : order.status === 'pending'
+            ? 'flex flex-col justify-between rounded-2xl border-2 border-[#E5A93C] bg-[#1C1A18] p-4 shadow-lg'
+            : 'flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#1C1A18] p-4'
       }
     >
       <div>
@@ -148,6 +163,11 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
             >
               {order.status === 'pending' ? 'Новый' : 'Готовится'}
             </span>
+            {isOverdue && order.status === 'pending' ? (
+              <span className="rounded-lg bg-[#C8232C] px-2 py-0.5 text-[11px] font-extrabold text-white">
+                ⏰ &gt; 5 мин без принятия
+              </span>
+            ) : null}
             {paymentLabel ? (
               <span className="rounded-lg bg-white/[0.06] px-2 py-0.5 text-[11px] font-semibold text-[#E5DDD2]">
                 {paymentLabel}
@@ -168,12 +188,35 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
           <span className="font-semibold text-[#F7F2EA]">
             {order.fulfillment === 'pickup' ? 'Самовывоз' : 'Поесть в зале'}
             {order.customerName ? ` · ${order.customerName}` : ''}
+            {order.phone && telDigits ? (
+              <>
+                {' · '}
+                <a href={`tel:${telDigits}`} className="font-bold text-[#E5A93C] underline">
+                  {order.phone}
+                </a>
+              </>
+            ) : null}
           </span>
           <span className="font-bold text-[#E5A93C] tabular-nums">
             Готовность: ~{totalWait} мин
             {order.extraDelayMinutes > 0 ? ` (+${order.extraDelayMinutes} мин)` : ''}
           </span>
         </div>
+
+        {isLargeOrder ? (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5A93C]/50 bg-[#E5A93C]/18 px-3 py-2 text-[12.5px] font-extrabold text-[#F7D78C]">
+            <span>⚠️ Крупный заказ — проверьте/позвоните ({formatPriceRub(order.totalPriceRub)})</span>
+            {order.phone && telDigits ? (
+              <a
+                href={`tel:${telDigits}`}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#E5A93C] px-2.5 py-1 text-[11.5px] font-black text-[#121110]"
+              >
+                <Phone className="h-3 w-3" aria-hidden="true" />
+                <span>{order.phone}</span>
+              </a>
+            ) : null}
+          </div>
+        ) : null}
 
         <ul className="mt-3 space-y-2.5">
           {order.items.map((line, idx) => (
@@ -342,6 +385,8 @@ export function KitchenView({
   refreshKey = 0,
   orders,
   waitMinutes,
+  settings = null,
+  overdueOrderIds = [],
   menuItems,
   addons,
   drinks,
@@ -353,6 +398,7 @@ export function KitchenView({
   onToggleAudio,
   onTestAudio,
   onChangeWaitTime,
+  onSetOnlinePause,
   onToggleStopList,
   onCreateWindowOrder,
   onCreateFakeTestOrder,
@@ -653,6 +699,10 @@ export function KitchenView({
             </div>
           </div>
         </div>
+
+        {onSetOnlinePause ? (
+          <OnlinePauseControl settings={settings} onSetPause={onSetOnlinePause} />
+        ) : null}
       </section>
 
       {flashBannerText ? (
@@ -693,22 +743,30 @@ export function KitchenView({
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-          {activeOrders.map((order) => (
-            <KitchenOrderCard
-              key={order.id}
-              order={order}
-              nowMs={nowMs}
-              busy={busyOrderId === order.id}
-              isConfirmingCancel={confirmCancelId === order.id}
-              onSelectRecipe={setRecipeLine}
-              onAccept={handleAccept}
-              onDelay={handleDelay}
-              onReady={handleReady}
-              onRequestCancel={setConfirmCancelId}
-              onAbortCancel={handleAbortCancel}
-              onConfirmCancel={handleConfirmCancel}
-            />
-          ))}
+          {activeOrders.map((order) => {
+            const elapsedMs = nowMs - new Date(order.createdAt).getTime();
+            const isOverdue =
+              overdueOrderIds.includes(order.id) ||
+              (order.status === 'pending' && order.source !== 'window' && elapsedMs >= 5 * 60_000);
+            return (
+              <KitchenOrderCard
+                key={order.id}
+                order={order}
+                nowMs={nowMs}
+                largeOrderThresholdRub={settings?.largeOrderThresholdRub ?? 3000}
+                isOverdue={isOverdue}
+                busy={busyOrderId === order.id}
+                isConfirmingCancel={confirmCancelId === order.id}
+                onSelectRecipe={setRecipeLine}
+                onAccept={handleAccept}
+                onDelay={handleDelay}
+                onReady={handleReady}
+                onRequestCancel={setConfirmCancelId}
+                onAbortCancel={handleAbortCancel}
+                onConfirmCancel={handleConfirmCancel}
+              />
+            );
+          })}
         </div>
       )}
 

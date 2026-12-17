@@ -60,6 +60,7 @@ npm run build --prefix frontend
 | `TELEGRAM_BOT_TOKEN` | По боту | `—` | Токен Telegram-бота (`@BotFather`). |
 | `MAX_BOT_TOKEN` | По боту | `—` | Токен бота MAX. |
 | `MAX_BOT_USERNAME` | По боту | `—` | Username бота MAX без `@`. |
+| `BACKUP_CHAT_ID` | Нет | `—` | ID закрытого Telegram-канала/чата для автобэкапов БД (`23:55` и при закрытии смены) и уведомлений о перезапуске сервера. |
 | `SHOP_OPEN_HOUR` / `CLOSE_HOUR` | Нет | `10` / `21` | Часы работы точки (локальные). |
 | `ORDER_CUTOFF_MINUTES` | Нет | `20` | За сколько минут до закрытия выключаются онлайн-заказы (`20:40`). |
 | `SHOP_TIMEZONE` (`APP_TIMEZONE`) | Нет | `Asia/Novokuznetsk` | Часовой пояс точки и смен. |
@@ -83,7 +84,7 @@ npm run build --prefix frontend
 - `/data/stock_snapshots/latest.json` — последний валидный непустой снимок склада (атомарная запись, защита от перезаписи нулями при сбое).
 - `/data/stock_snapshots/stock_YYYY-MM-DD_HH-mm-ss_<reason>.json` — снимки при открытии/закрытии смены, миграциях, изменениях склада, ошибках и shutdown (ротация: 50 обычных + 30 дневных + защищённые `error`/`pre_reset`).
 - `/data/stock_journal.jsonl` — append-only журнал всех движений остатков (ротация при 10 МБ).
-- `/data/backups/` — регулярные SQLite `VACUUM INTO` бэкапы (ночью в 03:xx и вручную, хранится 14 копий).
+- `/data/backups/` — регулярные SQLite `VACUUM INTO` бэкапы (в 23:55 / 03:xx, при закрытии смены и вручную, хранится 14 копий). Если задан `BACKUP_CHAT_ID`, консистентный снимок БД + `latest.json` автоматически отправляются в закрытый Telegram-чат в фоне с удалением временных файлов.
 - `/data/logs/error.log` — журнал ошибок с автоматическим маскированием секретов и токенов.
 
 ### Аварийный откат склада из терминала

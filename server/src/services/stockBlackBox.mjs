@@ -322,7 +322,7 @@ export function createStockBlackBox({
     latestProtectedFromZeroOverwrite = false;
   }
 
-  function getStats() {
+  function getStats({ light = false } = {}) {
     return {
       snapshotsDir,
       latestPath,
@@ -330,7 +330,7 @@ export function createStockBlackBox({
       errorLogPath,
       lastSnapshotAt,
       latestProtectedFromZeroOverwrite,
-      snapshotCount: listSnapshots().length,
+      snapshotCount: light ? undefined : listSnapshots().length,
     };
   }
 

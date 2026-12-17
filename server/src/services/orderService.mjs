@@ -53,13 +53,25 @@ export function createOrderService({
         throw err;
       }
 
+      const settings = await db.getShopSettings(now);
+      if (settings.onlinePaused) {
+        const untilLabel = settings.onlinePausedIndefinite
+          ? 'до снятия поваром'
+          : `до ${settings.onlinePausedUntilLocal}`;
+        const reasonText = settings.pauseReason ? ` (${settings.pauseReason})` : '';
+        const err = new Error(
+          `🔥 Сейчас высокая загрузка на кухне. Приём онлайн-заказов на паузе ${untilLabel}${reasonText}`,
+        );
+        err.statusCode = 423;
+        throw err;
+      }
+
       if (source === 'web' && !isValidPhone(phone)) {
         const err = new Error('Для заказа из браузера укажите корректный номер телефона (от 10 цифр)');
         err.statusCode = 400;
         throw err;
       }
 
-      const settings = await db.getShopSettings();
       const waitMinutes = [15, 30, 45].includes(Number(requestedWaitMinutes))
         ? Number(requestedWaitMinutes)
         : settings.waitMinutes;
@@ -79,12 +91,16 @@ export function createOrderService({
         idempotencyKey,
       });
 
-      if (!order.deduplicated) {
-        broadcastOrderUpdate(order, 'order:created');
-        await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
-      }
       const hydrated = (await db.getOrderById(order.id)) || order;
-      if (order.deduplicated) {
+      const isLargeOrder =
+        hydrated.source !== 'window' &&
+        Number(hydrated.totalPriceRub || 0) >= Number(settings.largeOrderThresholdRub || 3000);
+      if (!order.deduplicated) {
+        broadcastOrderUpdate(hydrated, 'order:created');
+        await dispatchNotifications(() =>
+          notifications.notifyNewOrderToStaff({ ...hydrated, isLargeOrder }),
+        );
+      } else {
         hydrated.deduplicated = true;
       }
       return hydrated;
@@ -161,6 +177,7 @@ export function createOrderService({
         requestedWaitMinutes: settings.waitMinutes,
         comment: 'Тестовый онлайн-заказ для проверки кухни и склада',
         allowStopped: true,
+        skipCustomerGuards: true,
         items: [
           {
             kind: 'shawarma',

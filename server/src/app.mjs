@@ -17,6 +17,8 @@ import { createBackupService } from './services/backupService.mjs';
 import { startBotWorkers } from './services/botRunner.mjs';
 import { createNotificationService } from './services/notifications.mjs';
 import { createOrderService } from './services/orderService.mjs';
+import { createOrderWatchdog } from './services/orderWatchdog.mjs';
+import { formatShopLocalStamp } from './services/shopSchedule.mjs';
 import { createStockBlackBox } from './services/stockBlackBox.mjs';
 import { createWsHub } from './ws/hub.mjs';
 
@@ -94,6 +96,7 @@ export async function createServerApp({
     adminIds: config.adminIds,
     shopConfig: config.shop,
     blackBox,
+    nowFn,
   });
 
   const currentIngredients = await db.listIngredients();
@@ -104,10 +107,21 @@ export async function createServerApp({
   const backupService = createBackupService({
     db,
     dataDir,
+    notifications,
+    blackBox,
+    backupChatId: config.backupChatId,
     timezone: config.shop.timezone,
     nowFn,
   });
-  backupService.startNightlySchedule();
+  backupService.startDailySchedule();
+
+  const orderWatchdog = createOrderWatchdog({
+    db,
+    hub,
+    notifications,
+    nowFn,
+  });
+  orderWatchdog.start();
 
   const orderService = createOrderService({
     db,
@@ -182,7 +196,7 @@ export async function createServerApp({
     }),
   );
 
-  const kitchenRouter = createKitchenRoutes({ db, hub, orderService });
+  const kitchenRouter = createKitchenRoutes({ db, hub, orderService, nowFn });
   app.use('/api/kitchen', kitchenRouter);
   app.use('/api/kds', kitchenRouter);
 
@@ -195,6 +209,7 @@ export async function createServerApp({
       notifications,
       blackBox,
       backupService,
+      config,
     }),
   );
   app.use('/api/webhooks', createWebhookRoutes({ config, botHandler }));
@@ -250,6 +265,13 @@ export async function createServerApp({
   if (config.sessionSecret === 'lyubo-shaurma-dev-session-secret-change-me') {
     console.warn('[security] Default SESSION_SECRET is in use; configure a strong SESSION_SECRET in production.');
   }
+  if (config.backupChatId && config.telegramBotToken) {
+    const startStamp = formatShopLocalStamp(nowFn(), config.shop.timezone);
+    void notifications.sendTelegramMessageToChat(
+      config.backupChatId,
+      `🟢 Сервер Любо-Шаурма запущен/перезапущен (${startStamp.localLabel})`,
+    );
+  }
 
   return {
     app,
@@ -259,6 +281,10 @@ export async function createServerApp({
     backupService,
     notifications,
     orderService,
+    orderWatchdog,
+    async runWatchdogTick() {
+      return orderWatchdog.runTick();
+    },
     async captureEmergencySnapshot(reason = 'error', errorContext = null) {
       try {
         const ingredients = await db.listIngredients();
@@ -269,6 +295,7 @@ export async function createServerApp({
       }
     },
     async close() {
+      orderWatchdog.stop();
       backupService.stop();
       botWorkers?.stop();
       hub.close();
