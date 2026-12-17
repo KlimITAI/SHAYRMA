@@ -169,6 +169,7 @@ const ORDER_MIGRATION_COLUMNS = [
   ['pending_alert_sent_at', 'TEXT'],
   ['auto_closed', 'INTEGER NOT NULL DEFAULT 0'],
   ['issued_at', 'TEXT'],
+  ['cancel_reason', 'TEXT'],
 ];
 
 const USER_MIGRATION_COLUMNS = [

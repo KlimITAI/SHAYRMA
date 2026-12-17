@@ -104,12 +104,21 @@ export function formatStaffOrderMessage(order, mode = 'plain') {
     lines.push(`Комментарий: ${esc(shortComment)}`);
   }
 
+  if (order.cancelReason && order.status === 'cancelled') {
+    lines.push(`Причина отмены: ${esc(sanitizePlainText(order.cancelReason).slice(0, 240))}`);
+  }
+
   return truncateText(lines.join('\n'), isHtml ? MAX_TG_LENGTH : MAX_MAX_LENGTH);
 }
 
 function buildTelegramStaffKeyboard(order) {
-  if (order.status === 'ready' || order.status === 'issued' || order.status === 'cancelled') {
+  if (order.status === 'issued' || order.status === 'cancelled') {
     return { inline_keyboard: [] };
+  }
+  if (order.status === 'ready') {
+    return {
+      inline_keyboard: [[{ text: 'Выдан клиенту', callback_data: `order:${order.id}:issue` }]],
+    };
   }
   const row1 = [];
   if (order.status === 'pending') {
@@ -124,8 +133,16 @@ function buildTelegramStaffKeyboard(order) {
 }
 
 function buildMaxStaffAttachments(order) {
-  if (order.status === 'ready' || order.status === 'issued' || order.status === 'cancelled') {
+  if (order.status === 'issued' || order.status === 'cancelled') {
     return [];
+  }
+  if (order.status === 'ready') {
+    return [
+      {
+        type: 'inline_keyboard',
+        payload: { buttons: [[{ type: 'callback', text: 'Выдан клиенту', payload: `order:${order.id}:issue` }]] },
+      },
+    ];
   }
   const row1 = [];
   if (order.status === 'pending') {
@@ -496,8 +513,13 @@ export function createNotificationService({
           message = `Заказ #${order.orderNumber}: Из-за большой очереди время ожидания увеличено на 15 мин (всего ~${totalWait} мин).`;
         } else if (eventType === 'ready') {
           message = `Заказ #${order.orderNumber}: Заказ готов, забирайте! ул. Ленина, 106/2, Осинники`;
+        } else if (eventType === 'issued') {
+          message = `Заказ #${order.orderNumber} выдан! Спасибо, приятного аппетита!`;
         } else if (eventType === 'cancelled') {
-          message = `Заказ #${order.orderNumber} отменён. Если это ошибка — оформите заказ заново или позвоните на точку.`;
+          const reasonSuffix = order.cancelReason
+            ? ` Причина: ${sanitizePlainText(order.cancelReason)}.`
+            : '';
+          message = `Заказ #${order.orderNumber} отменён.${reasonSuffix} Если это ошибка — оформите заказ заново или позвоните на точку.`;
         }
 
         if (message) {

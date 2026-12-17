@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -35,6 +35,8 @@ export function AdminReconciliationTab({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actualInputs, setActualInputs] = useState<Record<string, { value: string; unit: 'g' | 'kg' | 'pcs' }>>({});
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   const [saving, setSaving] = useState(false);
   const [sendingTg, setSendingTg] = useState(false);
   const [closingShift, setClosingShift] = useState(false);
@@ -81,8 +83,8 @@ export function AdminReconciliationTab({
       setActualInputs((prev) => {
         const next = { ...prev };
         for (const ing of data.ingredients) {
-          if (next[ing.id] === undefined) {
-            const unit: 'g' | 'kg' | 'pcs' = ing.unit === 'pcs' ? 'pcs' : 'g';
+          if (next[ing.id] === undefined || !dirtyRef.current) {
+            const unit: 'g' | 'kg' | 'pcs' = next[ing.id]?.unit || (ing.unit === 'pcs' ? 'pcs' : 'g');
             next[ing.id] = {
               value:
                 ing.actualClosingGrams !== null
@@ -462,7 +464,7 @@ export function AdminReconciliationTab({
                     : ing.discrepancyGrams;
                 const liveCostRub =
                   diff !== null && (ing.costPriceRubPerKg || 0) > 0
-                    ? Math.round((diff / 1000) * (ing.costPriceRubPerKg || 0))
+                    ? Math.round(((diff / 1000) * (ing.costPriceRubPerKg || 0)) * 100) / 100
                     : ing.discrepancyCostRub ?? null;
 
                 return (

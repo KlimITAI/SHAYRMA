@@ -98,7 +98,7 @@ export function WindowOrderModal({
             kind: 'shawarma',
             itemId: dish.id,
             quantity,
-            addonIds: selectedAddonIds,
+            addonIds: pickedAddons.map((a) => a.id),
             removedIngredients,
           },
         ],

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlertCircle,
   Armchair,
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { DRINK_ITEMS, READY_TIME_OPTIONS, SPOT_ADDRESS } from '../data/menu';
 import { useModalBehavior } from '../hooks/useModalBehavior';
+import { useServerSyncedNow } from '../hooks/useServerSyncedNow';
 import { useCart } from '../state/CartContext';
 import type { AuthUser, DrinkItem, MiniAppPlatform, ShopSchedule, ShopSettings } from '../types/menu';
 import {
@@ -87,7 +88,11 @@ function CartSheetBody({
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useServerSyncedNow(
+    settings?.serverNow,
+    Boolean(settings?.onlinePaused && !settings?.onlinePausedIndefinite),
+    5000,
+  );
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
 
@@ -98,11 +103,6 @@ function CartSheetBody({
   });
 
   const pauseState = resolveActiveOnlinePause(settings, nowMs);
-  useEffect(() => {
-    if (!pauseState.paused || pauseState.indefinite) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 5000);
-    return () => window.clearInterval(id);
-  }, [pauseState.indefinite, pauseState.paused]);
 
   const getDrinkQty = (drinkId: string) =>
     state.drinkLines.find((line) => line.drink.id === drinkId)?.quantity ?? 0;

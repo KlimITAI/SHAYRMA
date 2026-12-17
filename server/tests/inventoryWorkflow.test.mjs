@@ -45,6 +45,7 @@ describe('Extended inventory workflow, migrations, write-offs, reconciliation & 
       assert.equal(lavash.manualDeductedTodayGrams, 0);
     } finally {
       await db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -66,6 +67,7 @@ describe('Extended inventory workflow, migrations, write-offs, reconciliation & 
 
     const config = {
       port: 0,
+      dataDir: dir,
       databaseUrl: `file:${path.join(dir, 'inv.db')}`,
       sessionSecret: 'test-session-secret',
       adminPasscode: 'pass-123',
@@ -214,6 +216,7 @@ describe('Extended inventory workflow, migrations, write-offs, reconciliation & 
     } finally {
       await runtime.close();
       await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

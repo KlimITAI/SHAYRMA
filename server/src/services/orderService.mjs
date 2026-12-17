@@ -137,12 +137,11 @@ export function createOrderService({
         idempotencyKey,
       });
 
-      if (!order.deduplicated) {
-        hub.broadcastToStaff('order:created', { order });
-        await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
-      }
       const hydrated = (await db.getOrderById(order.id)) || order;
-      if (order.deduplicated) {
+      if (!order.deduplicated) {
+        hub.broadcastToStaff('order:created', { order: hydrated });
+        await dispatchNotifications(() => notifications.notifyNewOrderToStaff(hydrated));
+      } else {
         hydrated.deduplicated = true;
       }
       return hydrated;
@@ -189,9 +188,10 @@ export function createOrderService({
         ],
       });
 
-      broadcastOrderUpdate(order, 'order:created');
-      await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
-      return (await db.getOrderById(order.id)) || order;
+      const hydrated = (await db.getOrderById(order.id)) || order;
+      broadcastOrderUpdate(hydrated, 'order:created');
+      await dispatchNotifications(() => notifications.notifyNewOrderToStaff(hydrated));
+      return hydrated;
     },
 
     async acceptOrder(orderId) {
@@ -234,6 +234,18 @@ export function createOrderService({
         ]),
       );
       return result;
+    },
+
+    async issueOrder(orderId) {
+      const order = await db.issueOrder(orderId);
+      broadcastOrderUpdate(order, 'order:updated');
+      await dispatchNotifications(() =>
+        Promise.allSettled([
+          notifications.notifyCustomerStatus(order, 'issued'),
+          notifications.syncStaffOrderMessages(order),
+        ]),
+      );
+      return order;
     },
 
     async cancelOrder(orderId, options = {}) {

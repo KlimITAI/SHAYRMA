@@ -117,6 +117,7 @@ function mapOrderRow(row) {
     idempotencyKey: row.idempotency_key || null,
     shiftId: row.shift_id === null || row.shift_id === undefined ? null : Number(row.shift_id),
     cancelStockAction: row.cancel_stock_action || null,
+    cancelReason: row.cancel_reason || '',
     items: JSON.parse(row.items_json),
     inventoryDeducted: Boolean(row.inventory_deducted),
     staffNotifications: row.staff_notifications_json ? JSON.parse(row.staff_notifications_json) : [],
@@ -456,6 +457,7 @@ export async function createDatabase({
       const parsedThreshold = Number.parseInt(map.large_order_threshold_rub || '3000', 10);
       const pauseState = computeOnlinePauseState(map, now);
       return {
+        serverNow: (now instanceof Date ? now : nowFn()).toISOString(),
         waitMinutes: parsedWait === 30 || parsedWait === 45 ? parsedWait : 15,
         openHour: shopConfig.openHour,
         closeHour: shopConfig.closeHour,
@@ -779,7 +781,7 @@ export async function createDatabase({
         code += alphabet[crypto.randomInt(0, alphabet.length)];
       }
       const createdAt = nowIso();
-      const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+      const expiresAt = new Date(nowFn().getTime() + 10 * 60_000).toISOString();
       await sql.run(`DELETE FROM staff_link_codes WHERE expires_at < ? OR used_at IS NOT NULL`, [createdAt]);
       await sql.run(
         `INSERT INTO staff_link_codes (code, target_role, target_name, created_by_user_id, expires_at, created_at)
@@ -881,6 +883,11 @@ export async function createDatabase({
         `UPDATE users SET role = 'guest', linked_telegram_id = '', linked_max_id = '', updated_at = ? WHERE platform = ? AND platform_user_id = ?`,
         [nowIso(), normPlatform, normId],
       );
+      const updated = await sql.get(
+        `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
+        [normPlatform, normId],
+      );
+      return updated ? mapUserRow(updated) : null;
     },
 
     async getBootstrapCatalog() {
@@ -1683,6 +1690,8 @@ export async function createDatabase({
 
       if (status === 'active') {
         conditions.push(`status IN ('pending', 'preparing')`);
+      } else if (status === 'kds') {
+        conditions.push(`status IN ('pending', 'preparing', 'ready')`);
       } else if (status && status !== 'all') {
         conditions.push(`status = ?`);
         params.push(status);
@@ -2003,7 +2012,37 @@ export async function createDatabase({
       };
     },
 
-    async cancelOrder(orderId, { stockAction = null, actorUserId = null } = {}) {
+    async issueOrder(orderId) {
+      return sql.transaction(async (tx) => {
+        const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]);
+        if (!row) {
+          const err = new Error('Заказ не найден');
+          err.statusCode = 404;
+          throw err;
+        }
+        if (row.status === 'issued') {
+          return mapOrderRow(row);
+        }
+        if (row.status === 'cancelled') {
+          const err = new Error('Отменённый заказ нельзя отметить выданным');
+          err.statusCode = 400;
+          throw err;
+        }
+        if (row.status !== 'ready') {
+          const err = new Error('Сначала отметьте заказ готовым перед выдачей');
+          err.statusCode = 400;
+          throw err;
+        }
+        const ts = nowIso();
+        await tx.run(
+          `UPDATE orders SET status = 'issued', issued_at = COALESCE(issued_at, ?) WHERE id = ?`,
+          [ts, orderId],
+        );
+        return mapOrderRow(await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]));
+      });
+    },
+
+    async cancelOrder(orderId, { stockAction = null, cancelReason = '', actorUserId = null } = {}) {
       const txResult = await sql.transaction(async (tx) => {
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]);
         if (!row) {
@@ -2095,11 +2134,12 @@ export async function createDatabase({
           }
         }
 
+        const cleanReason = String(cancelReason || '').trim().slice(0, 240);
         await tx.run(
           `UPDATE orders
-           SET status = 'cancelled', cancel_stock_action = ?, cancelled_at = COALESCE(cancelled_at, ?)
+           SET status = 'cancelled', cancel_stock_action = ?, cancel_reason = ?, cancelled_at = COALESCE(cancelled_at, ?)
            WHERE id = ?`,
-          [resolvedAction, ts, orderId],
+          [resolvedAction, cleanReason, ts, orderId],
         );
         return {
           order: mapOrderRow(await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId])),

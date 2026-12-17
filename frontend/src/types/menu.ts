@@ -106,6 +106,7 @@ export interface CustomerProfileRow extends AuthUser {
 }
 
 export interface ShopSettings {
+  serverNow?: string;
   waitMinutes: ReadyTimeMinutes;
   openHour: number;
   closeHour: number;
@@ -162,6 +163,7 @@ export interface BackendOrder {
   totalPriceRub: number;
   paymentMethod?: PaymentMethod;
   cancelStockAction?: string | null;
+  cancelReason?: string;
   idempotencyKey?: string | null;
   items: BackendOrderLine[];
   inventoryDeducted: boolean;

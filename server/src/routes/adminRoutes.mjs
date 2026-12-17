@@ -222,23 +222,29 @@ export function createAdminRoutes({
     const rawActuals = Array.isArray(req.body?.actuals) ? req.body.actuals : [];
     const ingredients = await db.listIngredients();
     const byId = new Map(ingredients.map((i) => [i.id, i]));
-    const normalized = rawActuals.map((row) => {
+    const normalized = [];
+    for (const row of rawActuals) {
       const target = byId.get(row.ingredientId);
+      if (!target) continue;
       if (row.actualAmount === '' || row.actualAmount === null || row.actualAmount === undefined) {
-        return { ingredientId: row.ingredientId, actualGrams: row.actualGrams ?? null };
+        normalized.push({ ingredientId: row.ingredientId, actualGrams: row.actualGrams ?? null });
+        continue;
       }
       const grams = toGramsFromInput({
         amount: row.actualAmount,
         unit: row.unit || 'g',
-        pieceWeightGrams: target?.pieceWeightGrams || 0,
+        pieceWeightGrams: target.pieceWeightGrams || 0,
       });
-      return { ingredientId: row.ingredientId, actualGrams: grams };
-    });
+      if (grams === null) {
+        return res.status(400).json({ error: `Укажите корректный остаток для «${target.name}»` });
+      }
+      normalized.push({ ingredientId: row.ingredientId, actualGrams: grams });
+    }
 
     await db.saveClosingReconciliation({ actuals: normalized });
     const report = await db.getEveningReport({});
     hub.broadcastToStaff('inventory:updated', { mode: 'reconcile' });
-    res.json(report);
+    return res.json(report);
   });
 
   router.patch('/settings/cook-stock', async (req, res) => {
@@ -373,7 +379,11 @@ export function createAdminRoutes({
       blocked,
       reason,
     });
-    hub.sendToUser(user.platform, user.platformUserId, 'user:updated', { user });
+    if (hub.syncUserSession) {
+      hub.syncUserSession(user);
+    } else {
+      hub.sendToUser(user.platform, user.platformUserId, 'user:updated', { user });
+    }
     res.json({ user });
   });
 
@@ -395,6 +405,9 @@ export function createAdminRoutes({
       linkedTelegramId,
       linkedMaxId,
     });
+    if (hub.syncUserSession) {
+      hub.syncUserSession(member);
+    }
     return res.json({ member });
   });
 
@@ -409,11 +422,14 @@ export function createAdminRoutes({
   });
 
   router.delete('/staff/:platform/:platformUserId', async (req, res) => {
-    await db.revokeStaffAccess({
+    const revokedUser = await db.revokeStaffAccess({
       platform: req.params.platform,
       platformUserId: req.params.platformUserId,
       actorUser: req.authUser,
     });
+    if (revokedUser && hub.syncUserSession) {
+      hub.syncUserSession(revokedUser);
+    }
     res.json({ ok: true });
   });
 

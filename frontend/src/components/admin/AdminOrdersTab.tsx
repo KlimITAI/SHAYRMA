@@ -297,6 +297,12 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
                   ))}
                 </ul>
 
+                {order.status === 'cancelled' && order.cancelReason ? (
+                  <div className="mt-2 rounded-lg bg-[#C8232C]/15 px-2.5 py-1.5 text-[12px] text-[#FFB2B6]">
+                    Причина отмены: {order.cancelReason}
+                  </div>
+                ) : null}
+
                 {order.source !== 'window' && order.platformUserId ? (
                   <div className="mt-2.5 border-t border-white/[0.05] pt-2">
                     {order.customerIsBlocked ? (

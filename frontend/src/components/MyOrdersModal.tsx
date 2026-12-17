@@ -110,6 +110,12 @@ export function MyOrdersModal({ isOpen, orders, onRepeatOrder, onClose }: MyOrde
                     <span className="font-bold text-[#F7F2EA]">{formatPriceRub(order.totalPriceRub)}</span>
                   </div>
 
+                  {order.status === 'cancelled' && order.cancelReason ? (
+                    <div className="mt-2 rounded-xl border border-[#C8232C]/35 bg-[#C8232C]/15 px-3 py-1.5 text-[12px] font-medium text-[#FFB2B6]">
+                      Причина отмены: {order.cancelReason}
+                    </div>
+                  ) : null}
+
                   <ul className="mt-2 space-y-1 border-t border-white/[0.05] pt-2 text-[12.5px] text-[#CFC6B9]">
                     {order.items.map((line, idx) => (
                       <li key={idx}>

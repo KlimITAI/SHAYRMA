@@ -34,7 +34,7 @@ export function AddConfirmDialog({ pending, onCancel, onConfirm }: AddConfirmDia
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs animate-fade-in"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/84 p-4 animate-fade-in"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="add-confirm-title"

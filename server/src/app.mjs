@@ -140,6 +140,7 @@ export async function createServerApp({
     orderService,
     versionResolver,
     notifications,
+    hub,
     maxBotContext,
     fetchFn,
   });

@@ -1,10 +1,11 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Loader2, Lock } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, Lock } from 'lucide-react';
 import { AddConfirmDialog, type PendingCartAddition } from './components/AddConfirmDialog';
 import { Header, type ActiveAppView } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { InfoStrip } from './components/InfoStrip';
 import { MenuSection } from './components/MenuSection';
+import { OrderReadyPopup } from './components/OrderReadyPopup';
 import { OrderSuccessView } from './components/OrderSuccessView';
 import { StickyCartBar } from './components/StickyCartBar';
 
@@ -30,6 +31,7 @@ const StaffLoginModal = lazy(() =>
   import('./components/StaffLoginModal').then((m) => ({ default: m.StaffLoginModal })),
 );
 import { ADDON_ITEMS, DRINK_ITEMS, SHAWARMA_ITEMS, SPOT_ADDRESS } from './data/menu';
+import { useServerSyncedNow } from './hooks/useServerSyncedNow';
 import {
   apiClient,
   getStoredSessionToken,
@@ -109,8 +111,22 @@ function AppShell({
   const [flashBannerText, setFlashBannerText] = useState<string | null>(null);
   const [incomingFlashActive, setIncomingFlashActive] = useState(false);
   const [overdueOrderIds, setOverdueOrderIds] = useState<number[]>([]);
+  const [acknowledgedReadyIds, setAcknowledgedReadyIds] = useState<number[]>(() => {
+    try {
+      const raw = window.sessionStorage.getItem('lyubo_ack_ready_orders');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((n) => typeof n === 'number') : [];
+    } catch {
+      return [];
+    }
+  });
   const [repeatToast, setRepeatToast] = useState<string | null>(null);
-  const [pauseNowMs, setPauseNowMs] = useState(() => Date.now());
+  const pauseNowMs = useServerSyncedNow(
+    settings?.serverNow,
+    Boolean(settings?.onlinePaused && !settings?.onlinePausedIndefinite),
+    5000,
+  );
   const playedOrderIdsRef = useRef<Set<number>>(new Set());
   const pendingOrderSoundRef = useRef(false);
   const flashTimerRef = useRef<number | null>(null);
@@ -204,7 +220,7 @@ function AppShell({
   const refreshKitchenOrders = useCallback(
     async ({ alertUnseenOnline = false }: { alertUnseenOnline?: boolean } = {}) => {
       try {
-        const res = await apiClient.getKitchenOrders('active');
+        const res = await apiClient.getKitchenOrders('kds');
         setKitchenOrders(res.orders);
         if (!kitchenInitializedRef.current) {
           kitchenInitializedRef.current = true;
@@ -366,11 +382,6 @@ function AppShell({
   }, [actions, authUser]);
 
   const activePauseCheck = resolveActiveOnlinePause(settings, pauseNowMs);
-  useEffect(() => {
-    if (!activePauseCheck.paused || activePauseCheck.indefinite) return;
-    const id = window.setInterval(() => setPauseNowMs(Date.now()), 5000);
-    return () => window.clearInterval(id);
-  }, [activePauseCheck.indefinite, activePauseCheck.paused]);
 
   useEffect(() => {
     let lastErrorAt = 0;
@@ -417,10 +428,18 @@ function AppShell({
         if (msg.event === 'ws:connected') {
           const wsRole = (msg.payload as { role?: string })?.role;
           const cur = authUserRef.current;
-          if (cur && (cur.role === 'cook' || cur.role === 'admin') && wsRole !== 'cook' && wsRole !== 'admin') {
+          if (cur && wsRole && cur.role !== wsRole) {
             void refreshBootstrap()
               .then((boot) => {
-                if (boot.me) setAuthUser(boot.me);
+                if (boot.me) {
+                  setAuthUser(boot.me);
+                  if (boot.me.role === 'cook' || boot.me.role === 'admin') {
+                    void refreshKitchenOrders({ alertUnseenOnline: false });
+                  } else {
+                    setKitchenOrders([]);
+                    setActiveView('storefront');
+                  }
+                }
               })
               .catch(() => undefined);
           }
@@ -431,7 +450,6 @@ function AppShell({
           if (payload?.settings) {
             setSettings(payload.settings);
             onDefaultWaitChanged(payload.settings.waitMinutes);
-            setPauseNowMs(Date.now());
           } else if (payload?.waitMinutes) {
             setSettings((prev) => (prev ? { ...prev, waitMinutes: payload.waitMinutes! } : prev));
             onDefaultWaitChanged(payload.waitMinutes);
@@ -439,7 +457,20 @@ function AppShell({
         } else if (msg.event === 'user:updated') {
           const updatedUser = (msg.payload as { user?: AuthUser })?.user;
           if (updatedUser && authUserRef.current && updatedUser.id === authUserRef.current.id) {
+            const prevRole = authUserRef.current.role;
             setAuthUser(updatedUser);
+            if (updatedUser.role === 'guest') {
+              setKitchenOrders([]);
+              setOverdueOrderIds([]);
+              setActiveView('storefront');
+            } else if (updatedUser.role === 'cook') {
+              setActiveView((view) => (view === 'admin' ? 'kitchen' : view));
+              if (prevRole === 'guest') {
+                void refreshKitchenOrders({ alertUnseenOnline: false });
+              }
+            } else if (updatedUser.role === 'admin' && prevRole === 'guest') {
+              void refreshKitchenOrders({ alertUnseenOnline: false });
+            }
           }
         } else if (msg.event === 'order:overdue') {
           const overdueOrder = (msg.payload as { order?: BackendOrder })?.order;
@@ -489,7 +520,10 @@ function AppShell({
 
           if (currentUser && (currentUser.role === 'cook' || currentUser.role === 'admin')) {
             setKitchenOrders((prev) => {
-              const isActive = order.status === 'pending' || order.status === 'preparing';
+              const isActive =
+                order.status === 'pending' ||
+                order.status === 'preparing' ||
+                order.status === 'ready';
               const exists = prev.some((o) => o.id === order.id);
               if (!isActive) {
                 return prev.filter((o) => o.id !== order.id);
@@ -734,10 +768,22 @@ function AppShell({
           ? await apiClient.clearOnlinePause()
           : await apiClient.setOnlinePause(opts);
       setSettings(res.settings);
-      setPauseNowMs(Date.now());
     },
     [],
   );
+
+  const handleAcknowledgeReadyOrder = useCallback((orderId: number) => {
+    setAcknowledgedReadyIds((prev) => {
+      if (prev.includes(orderId)) return prev;
+      const next = [...prev, orderId];
+      try {
+        window.sessionStorage.setItem('lyubo_ack_ready_orders', JSON.stringify(next));
+      } catch {
+        // Ignore storage restrictions
+      }
+      return next;
+    });
+  }, []);
 
   const handleAdminPasscodeLogin = async (passcode: string) => {
     void unlockKitchenAudio().then((ok) => {
@@ -791,6 +837,11 @@ function AppShell({
   const activeMyOrdersCount = myOrders.filter(
     (o) => o.status === 'pending' || o.status === 'preparing' || o.status === 'ready',
   ).length;
+  const readyMyOrders = myOrders.filter((o) => o.status === 'ready');
+  const pendingReadyPopupOrder =
+    readyMyOrders.find((o) => !acknowledgedReadyIds.includes(o.id)) || null;
+  const pinnedReadyOrder =
+    pendingReadyPopupOrder === null && readyMyOrders.length > 0 ? readyMyOrders[0] : null;
 
   return (
     <div className={outerShellClass}>
@@ -807,6 +858,22 @@ function AppShell({
           onOpenCart={() => setIsCartOpen(true)}
           onOpenMyOrders={() => setIsMyOrdersOpen(true)}
         />
+
+        {pinnedReadyOrder && activeView === 'storefront' ? (
+          <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/50 bg-emerald-500/18 px-3.5 py-2.5 text-[12.5px] font-bold text-emerald-200">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+              <span>Заказ #{pinnedReadyOrder.orderNumber} готов к выдаче! Забирайте на окне.</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsMyOrdersOpen(true)}
+              className="shrink-0 cursor-pointer rounded-lg bg-emerald-500/25 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-emerald-500/40"
+            >
+              Подробнее
+            </button>
+          </div>
+        ) : null}
 
         {repeatToast ? (
           <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-2xl border border-[#E5A93C]/50 bg-[#E5A93C]/15 px-3.5 py-2.5 text-[12.5px] font-semibold text-[#F7F2EA]">
@@ -942,13 +1009,18 @@ function AppShell({
                   setOrdersRefreshKey((k) => k + 1);
                 }}
                 onReadyOrder={async (id) => {
-                  await apiClient.readyOrder(id);
-                  setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
+                  const res = await apiClient.readyOrder(id);
+                  setKitchenOrders((prev) => prev.map((o) => (o.id === id ? res.order : o)));
                   setOrdersRefreshKey((k) => k + 1);
                   setInventoryRefreshKey((k) => k + 1);
                 }}
-                onCancelOrder={async (id, stockAction) => {
-                  await apiClient.cancelOrder(id, stockAction);
+                onIssueOrder={async (id) => {
+                  await apiClient.issueOrder(id);
+                  setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
+                  setOrdersRefreshKey((k) => k + 1);
+                }}
+                onCancelOrder={async (id, stockAction, cancelReason) => {
+                  await apiClient.cancelOrder(id, stockAction, cancelReason);
                   setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
                   setOrdersRefreshKey((k) => k + 1);
                   setInventoryRefreshKey((k) => k + 1);
@@ -975,7 +1047,6 @@ function AppShell({
                 onSettingsUpdated={(nextSettings) => {
                   setSettings(nextSettings);
                   onDefaultWaitChanged(nextSettings.waitMinutes);
-                  setPauseNowMs(Date.now());
                 }}
                 onCreateFakeTestOrder={handleFakeTestOrder}
                 onCatalogChanged={async () => {
@@ -1050,6 +1121,11 @@ function AppShell({
         <OrderSuccessView
           order={state.submittedOrder}
           onReset={actions.resetSubmittedOrder}
+        />
+
+        <OrderReadyPopup
+          order={activeView === 'storefront' ? pendingReadyPopupOrder : null}
+          onAcknowledge={handleAcknowledgeReadyOrder}
         />
       </div>
     </div>

@@ -122,7 +122,7 @@ export function Header({
       {canSeeKitchen ? (
         <nav
           aria-label="Переключение рабочего режима"
-          className="mt-2 grid grid-cols-3 gap-1.5 rounded-2xl bg-[#1A1816] p-1"
+          className={`mt-2 grid ${canSeeAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 rounded-2xl bg-[#1A1816] p-1`}
         >
           <button
             type="button"

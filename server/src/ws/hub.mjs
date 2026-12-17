@@ -107,6 +107,29 @@ export function createWsHub({ server, db, config, heartbeatMs = 25000 }) {
       }
     },
 
+    syncUserSession(updatedUser) {
+      if (!updatedUser) return;
+      const targetPlatform = String(updatedUser.platform || '').toLowerCase();
+      const targetPlatformUserId = String(updatedUser.platformUserId || '').trim();
+      for (const client of clients) {
+        const u = client.user;
+        if (!u) continue;
+        const sameId = updatedUser.id && u.id === updatedUser.id;
+        const directMatch =
+          targetPlatform &&
+          targetPlatformUserId &&
+          u.platform === targetPlatform &&
+          String(u.platformUserId) === targetPlatformUserId;
+        const linkedMatch =
+          (targetPlatform === 'telegram' && u.linkedTelegramId && String(u.linkedTelegramId) === targetPlatformUserId) ||
+          (targetPlatform === 'max' && u.linkedMaxId && String(u.linkedMaxId) === targetPlatformUserId);
+        if (sameId || directMatch || linkedMatch) {
+          client.user = { ...u, ...updatedUser };
+          safeSend(client.ws, 'user:updated', { user: client.user });
+        }
+      }
+    },
+
     getStats() {
       let kdsClients = 0;
       for (const client of clients) {

@@ -545,4 +545,202 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
       srv.cleanupFiles();
     }
   });
+
+  it('supports manual issue flow without double stock deduction, stores cancelReason, pushes serverNow, and syncs live RBAC WS', async () => {
+    const srv = await startStage2Harness({ adminIds: 'telegram:100' });
+    let workerWs;
+    const workerEvents = [];
+
+    try {
+      const adminAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 100, first_name: 'Клим' }),
+        },
+      });
+      const adminToken = adminAuth.data.token;
+
+      const workerAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 704, first_name: 'Виктор' }),
+        },
+      });
+      assert.equal(workerAuth.data.user.role, 'guest');
+
+      workerWs = new WebSocket(`${srv.wsBaseUrl}/ws?token=${encodeURIComponent(workerAuth.data.token)}`);
+      await new Promise((r) => workerWs.once('open', r));
+      workerWs.on('message', (raw) => workerEvents.push(JSON.parse(String(raw))));
+
+      const grantRes = await reqJson(srv.baseUrl, '/api/admin/staff', {
+        method: 'POST',
+        token: adminToken,
+        body: { platform: 'telegram', platformUserId: '704', firstName: 'Виктор Повар', role: 'cook' },
+      });
+      assert.equal(grantRes.status, 200);
+
+      await new Promise((r) => setTimeout(r, 60));
+      assert.ok(workerEvents.some((e) => e.event === 'user:updated' && e.payload?.user?.role === 'cook'));
+
+      const bootRes = await reqJson(srv.baseUrl, '/api/bootstrap');
+      assert.equal(bootRes.status, 200);
+      assert.ok(Number.isFinite(Date.parse(bootRes.data.settings.serverNow)));
+
+      const custAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 705, first_name: 'Олег' }),
+        },
+      });
+      const ord1 = await reqJson(srv.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: custAuth.data.token,
+        body: {
+          phone: '89991110022',
+          fulfillment: 'pickup',
+          paymentMethod: 'cash',
+          requestedWaitMinutes: 15,
+          items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+        },
+      });
+      assert.equal(ord1.status, 201);
+
+      const earlyIssue = await reqJson(srv.baseUrl, `/api/kitchen/orders/${ord1.data.order.id}/issue`, {
+        method: 'POST',
+        token: workerAuth.data.token,
+      });
+      assert.equal(earlyIssue.status, 400);
+
+      await reqJson(srv.baseUrl, `/api/kitchen/orders/${ord1.data.order.id}/ready`, {
+        method: 'POST',
+        token: workerAuth.data.token,
+      });
+      const stockAfterReady = (await srv.runtime.db.listIngredients()).find((i) => i.id === 'chicken').currentGrams;
+
+      const kdsList = await reqJson(srv.baseUrl, '/api/kitchen/orders?status=kds', {
+        token: workerAuth.data.token,
+      });
+      assert.ok(kdsList.data.orders.some((o) => o.id === ord1.data.order.id && o.status === 'ready'));
+
+      const issued = await reqJson(srv.baseUrl, `/api/kitchen/orders/${ord1.data.order.id}/issue`, {
+        method: 'POST',
+        token: workerAuth.data.token,
+      });
+      assert.equal(issued.status, 200);
+      assert.equal(issued.data.order.status, 'issued');
+      assert.equal(
+        (await srv.runtime.db.listIngredients()).find((i) => i.id === 'chicken').currentGrams,
+        stockAfterReady,
+      );
+
+      // Cancel with explicit reason includes reason in DB + customer notification
+      const ord2 = await reqJson(srv.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: custAuth.data.token,
+        body: {
+          phone: '89991110022',
+          fulfillment: 'pickup',
+          paymentMethod: 'cash',
+          requestedWaitMinutes: 15,
+          items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+        },
+      });
+      srv.tgCalls.length = 0;
+      const cancelled = await reqJson(srv.baseUrl, `/api/kitchen/orders/${ord2.data.order.id}/cancel`, {
+        method: 'POST',
+        token: workerAuth.data.token,
+        body: { cancelReason: 'Закончились ингредиенты' },
+      });
+      assert.equal(cancelled.status, 200);
+      assert.equal(cancelled.data.order.cancelReason, 'Закончились ингредиенты');
+      await srv.runtime.notifications.drain(3000);
+      assert.ok(srv.tgCalls.some((c) => c.body?.chat_id === '705' && /Закончились ингредиенты/.test(c.body?.text || '')));
+
+      // Revoking staff role pushes immediate downgrade event via WS
+      await reqJson(srv.baseUrl, '/api/admin/staff/telegram/704', {
+        method: 'DELETE',
+        token: adminToken,
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.ok(workerEvents.some((e) => e.event === 'user:updated' && e.payload?.user?.role === 'guest'));
+    } finally {
+      if (workerWs?.readyState <= 1) workerWs.close();
+      await srv.close().catch(() => undefined);
+      srv.cleanupFiles();
+    }
+  });
+
+  it('serializes concurrent SQLite transactions safely and validates invalid IDs and inputs', async () => {
+    const srv = await startStage2Harness({ adminIds: 'telegram:100' });
+    try {
+      const adminAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 100, first_name: 'Клим' }),
+        },
+      });
+      const adminToken = adminAuth.data.token;
+
+      // Fire 12 concurrent SQLite write & read transactions simultaneously across async awaits
+      const concurrentResults = await Promise.all([
+        ...Array.from({ length: 6 }, (_, idx) =>
+          reqJson(srv.baseUrl, '/api/kitchen/orders/window', {
+            method: 'POST',
+            token: adminToken,
+            body: {
+              customerName: `Окно-${idx}`,
+              fulfillment: 'pickup',
+              paymentMethod: 'cash',
+              requestedWaitMinutes: 15,
+              items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+            },
+          }),
+        ),
+        ...Array.from({ length: 6 }, () =>
+          reqJson(srv.baseUrl, '/api/kitchen/stock', { token: adminToken }),
+        ),
+      ]);
+
+      for (const res of concurrentResults.slice(0, 6)) {
+        assert.equal(res.status, 201);
+        assert.ok(res.data.order?.id > 0);
+      }
+      for (const res of concurrentResults.slice(6)) {
+        assert.equal(res.status, 200);
+        assert.ok(Array.isArray(res.data.ingredients));
+      }
+
+      // Invalid order ID returns 400 cleanly
+      const badOrder = await reqJson(srv.baseUrl, '/api/kitchen/orders/not-a-number/ready', {
+        method: 'POST',
+        token: adminToken,
+        body: {},
+      });
+      assert.equal(badOrder.status, 400);
+
+      // Invalid non-empty reconciliation quantity returns 400 instead of wiping actuals
+      const badReconcile = await reqJson(srv.baseUrl, '/api/admin/inventory/reconcile', {
+        method: 'POST',
+        token: adminToken,
+        body: { actuals: [{ ingredientId: 'chicken', actualAmount: 'не-число', unit: 'g' }] },
+      });
+      assert.equal(badReconcile.status, 400);
+
+      // Zero threshold must persist as 0 rather than resetting to 3000
+      const zeroThresh = await reqJson(srv.baseUrl, '/api/admin/settings/large-order-threshold', {
+        method: 'PATCH',
+        token: adminToken,
+        body: { thresholdRub: 0 },
+      });
+      assert.equal(zeroThresh.status, 200);
+      assert.equal(zeroThresh.data.largeOrderThresholdRub, 0);
+    } finally {
+      await srv.close().catch(() => undefined);
+      srv.cleanupFiles();
+    }
+  });
 });

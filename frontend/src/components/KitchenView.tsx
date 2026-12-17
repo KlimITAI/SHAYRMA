@@ -70,7 +70,8 @@ interface KitchenViewProps {
   onAcceptOrder: (id: number) => Promise<void>;
   onDelayOrder: (id: number) => Promise<void>;
   onReadyOrder: (id: number) => Promise<void>;
-  onCancelOrder: (id: number, stockAction?: 'return' | 'writeoff') => Promise<void>;
+  onIssueOrder: (id: number) => Promise<void>;
+  onCancelOrder: (id: number, stockAction?: 'return' | 'writeoff', cancelReason?: string) => Promise<void>;
 }
 
 const SOURCE_BADGES: Record<OrderSource, { label: string; className: string }> = {
@@ -108,13 +109,16 @@ interface KitchenOrderCardProps {
   isOverdue: boolean;
   busy: boolean;
   isConfirmingCancel: boolean;
+  cancelReasonDraft: string;
+  onCancelReasonChange: (value: string) => void;
   onSelectRecipe: (line: BackendOrderLine) => void;
   onAccept: (id: number) => void;
   onDelay: (id: number) => void;
   onReady: (id: number) => void;
+  onIssue: (id: number) => void;
   onRequestCancel: (id: number) => void;
   onAbortCancel: () => void;
-  onConfirmCancel: (id: number, stockAction?: 'return' | 'writeoff') => void;
+  onConfirmCancel: (id: number, stockAction?: 'return' | 'writeoff', cancelReason?: string) => void;
 }
 
 const KitchenOrderCard = memo(function KitchenOrderCard({
@@ -124,10 +128,13 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
   isOverdue,
   busy,
   isConfirmingCancel,
+  cancelReasonDraft,
+  onCancelReasonChange,
   onSelectRecipe,
   onAccept,
   onDelay,
   onReady,
+  onIssue,
   onRequestCancel,
   onAbortCancel,
   onConfirmCancel,
@@ -146,7 +153,9 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
           ? 'flex flex-col justify-between rounded-2xl border-2 border-[#C8232C] bg-[#1C1A18] p-4 shadow-lg ring-2 ring-[#C8232C]/50'
           : order.status === 'pending'
             ? 'flex flex-col justify-between rounded-2xl border-2 border-[#E5A93C] bg-[#1C1A18] p-4 shadow-lg'
-            : 'flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#1C1A18] p-4'
+            : order.status === 'ready'
+              ? 'flex flex-col justify-between rounded-2xl border-2 border-emerald-500/60 bg-[#1C1A18] p-4 shadow-lg'
+              : 'flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#1C1A18] p-4'
       }
     >
       <div>
@@ -162,10 +171,16 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
               className={
                 order.status === 'pending'
                   ? 'rounded-lg bg-[#E5A93C]/20 px-2 py-0.5 text-[11.5px] font-bold text-[#E5A93C]'
-                  : 'rounded-lg bg-sky-500/20 px-2 py-0.5 text-[11.5px] font-bold text-sky-300'
+                  : order.status === 'ready'
+                    ? 'rounded-lg bg-emerald-500/20 px-2 py-0.5 text-[11.5px] font-bold text-emerald-300'
+                    : 'rounded-lg bg-sky-500/20 px-2 py-0.5 text-[11.5px] font-bold text-sky-300'
               }
             >
-              {order.status === 'pending' ? 'Новый' : 'Готовится'}
+              {order.status === 'pending'
+                ? 'Новый'
+                : order.status === 'ready'
+                  ? 'Готов · к выдаче'
+                  : 'Готовится'}
             </span>
             {isOverdue && order.status === 'pending' ? (
               <span className="inline-flex items-center gap-1 rounded-lg bg-[#C8232C] px-2 py-0.5 text-[11px] font-extrabold text-white">
@@ -290,7 +305,7 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
           >
             Принять в работу
           </button>
-        ) : (
+        ) : order.status === 'preparing' ? (
           <button
             type="button"
             disabled={busy}
@@ -299,6 +314,16 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
           >
             <Check className="h-4 w-4" aria-hidden="true" />
             <span>Заказ готов</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onIssue(order.id)}
+            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#E5A93C] px-4 text-[14px] font-black text-[#121110] transition-colors hover:bg-[#f0b74d] disabled:opacity-50"
+          >
+            <Check className="h-4 w-4" aria-hidden="true" />
+            <span>Выдан</span>
           </button>
         )}
 
@@ -315,21 +340,23 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
             </button>
           ) : null}
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onDelay(order.id)}
-            className="min-h-[40px] flex-1 cursor-pointer rounded-xl bg-[#262320] px-3 text-[12.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
-          >
-            Очередь +15 мин
-          </button>
+          {order.status !== 'ready' ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDelay(order.id)}
+              className="min-h-[40px] flex-1 cursor-pointer rounded-xl bg-[#262320] px-3 text-[12.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
+            >
+              Очередь +15 мин
+            </button>
+          ) : null}
 
           {!isConfirmingCancel ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => onRequestCancel(order.id)}
-              className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1 rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-[#9B9184] hover:text-[#FF7A80]"
+              className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-[#9B9184] hover:text-[#FF7A80]"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Отменить</span>
@@ -343,11 +370,19 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
               <div className="font-bold text-[#FFB2B6]">
                 Продукты по заказу уже списаны. Как закрыть отмену?
               </div>
+              <input
+                type="text"
+                maxLength={200}
+                value={cancelReasonDraft}
+                onChange={(e) => onCancelReasonChange(e.target.value)}
+                placeholder="Причина отмены (клиент увидит её)"
+                className="min-h-[36px] w-full rounded-lg bg-[#141210] px-2.5 text-[12px] text-white placeholder-[#70675D]"
+              />
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => onConfirmCancel(order.id, 'return')}
+                  onClick={() => onConfirmCancel(order.id, 'return', cancelReasonDraft)}
                   className="min-h-[38px] flex-1 cursor-pointer rounded-lg bg-emerald-600 px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
                 >
                   Вернуть на склад
@@ -355,7 +390,7 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => onConfirmCancel(order.id, 'writeoff')}
+                  onClick={() => onConfirmCancel(order.id, 'writeoff', cancelReasonDraft)}
                   className="min-h-[38px] flex-1 cursor-pointer rounded-lg bg-[#C8232C] px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
                 >
                   Списать (брак)
@@ -370,25 +405,35 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
               </div>
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 rounded-xl bg-[#C8232C]/15 p-2.5 text-[12.5px]">
-              <span className="font-semibold text-[#FFB2B6]">Отменить заказ?</span>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onConfirmCancel(order.id)}
-                  className="min-h-[34px] cursor-pointer rounded-lg bg-[#C8232C] px-3 text-[12px] font-bold text-white disabled:opacity-50"
-                >
-                  Да, отменить
-                </button>
-                <button
-                  type="button"
-                  onClick={onAbortCancel}
-                  className="min-h-[34px] cursor-pointer rounded-lg bg-[#262320] px-3 text-[12px] font-semibold text-[#E5DDD2]"
-                >
-                  Нет
-                </button>
+            <div className="space-y-2 rounded-xl bg-[#C8232C]/15 p-2.5 text-[12.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#FFB2B6]">Отменить заказ?</span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onConfirmCancel(order.id, undefined, cancelReasonDraft)}
+                    className="min-h-[34px] cursor-pointer rounded-lg bg-[#C8232C] px-3 text-[12px] font-bold text-white disabled:opacity-50"
+                  >
+                    Да, отменить
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onAbortCancel}
+                    className="min-h-[34px] cursor-pointer rounded-lg bg-[#262320] px-3 text-[12px] font-semibold text-[#E5DDD2]"
+                  >
+                    Нет
+                  </button>
+                </div>
               </div>
+              <input
+                type="text"
+                maxLength={200}
+                value={cancelReasonDraft}
+                onChange={(e) => onCancelReasonChange(e.target.value)}
+                placeholder="Причина отмены (клиент увидит её)"
+                className="min-h-[36px] w-full rounded-lg bg-[#141210] px-2.5 text-[12px] text-white placeholder-[#70675D]"
+              />
             </div>
           )
         ) : null}
@@ -421,6 +466,7 @@ export function KitchenView({
   onAcceptOrder,
   onDelayOrder,
   onReadyOrder,
+  onIssueOrder,
   onCancelOrder,
 }: KitchenViewProps) {
   const wakeLock = useWakeLock(true);
@@ -433,6 +479,7 @@ export function KitchenView({
   const [stockSummary, setStockSummary] = useState<KitchenStockSummary | null>(null);
   const [recipesData, setRecipesData] = useState<KitchenRecipesResponse | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
+  const [cancelReasonDraft, setCancelReasonDraft] = useState('');
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
   const [testingSound, setTestingSound] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -467,11 +514,16 @@ export function KitchenView({
     [addons, drinks, menuItems],
   );
 
-  // Always show New (pending) orders first, oldest FIFO order at top so nothing gets buried
+  // Always show New (pending) first, then Preparing, then Ready waiting for handoff (oldest FIFO at top)
   const activeOrders = useMemo(() => {
-    const active = orders.filter((o) => o.status === 'pending' || o.status === 'preparing');
+    const rank = { pending: 0, preparing: 1, ready: 2 } as const;
+    const active = orders.filter(
+      (o) => o.status === 'pending' || o.status === 'preparing' || o.status === 'ready',
+    );
     return [...active].sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+      const ra = rank[a.status as keyof typeof rank] ?? 9;
+      const rb = rank[b.status as keyof typeof rank] ?? 9;
+      if (ra !== rb) return ra - rb;
       return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
     });
   }, [orders]);
@@ -480,7 +532,14 @@ export function KitchenView({
     () => activeOrders.filter((o) => o.status === 'pending').length,
     [activeOrders],
   );
-  const preparingCount = activeOrders.length - pendingCount;
+  const preparingCount = useMemo(
+    () => activeOrders.filter((o) => o.status === 'preparing').length,
+    [activeOrders],
+  );
+  const readyCount = useMemo(
+    () => activeOrders.filter((o) => o.status === 'ready').length,
+    [activeOrders],
+  );
 
   const handleTestSoundClick = useCallback(async () => {
     setTestingSound(true);
@@ -503,6 +562,7 @@ export function KitchenView({
     } finally {
       setBusyOrderId(null);
       setConfirmCancelId(null);
+      setCancelReasonDraft('');
     }
   }, []);
 
@@ -518,10 +578,21 @@ export function KitchenView({
     (id: number) => void runOrderAction(id, () => onReadyOrder(id)),
     [onReadyOrder, runOrderAction],
   );
-  const handleAbortCancel = useCallback(() => setConfirmCancelId(null), []);
+  const handleIssue = useCallback(
+    (id: number) => void runOrderAction(id, () => onIssueOrder(id)),
+    [onIssueOrder, runOrderAction],
+  );
+  const handleRequestCancel = useCallback((id: number) => {
+    setCancelReasonDraft('');
+    setConfirmCancelId(id);
+  }, []);
+  const handleAbortCancel = useCallback(() => {
+    setCancelReasonDraft('');
+    setConfirmCancelId(null);
+  }, []);
   const handleConfirmCancel = useCallback(
-    (id: number, stockAction?: 'return' | 'writeoff') =>
-      void runOrderAction(id, () => onCancelOrder(id, stockAction)),
+    (id: number, stockAction?: 'return' | 'writeoff', cancelReason?: string) =>
+      void runOrderAction(id, () => onCancelOrder(id, stockAction, cancelReason)),
     [onCancelOrder, runOrderAction],
   );
 
@@ -558,6 +629,11 @@ export function KitchenView({
               <span className="text-[#9B9184]">
                 В работе: <strong className="text-[#F7F2EA]">{preparingCount}</strong>
               </span>
+              {readyCount > 0 ? (
+                <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-extrabold text-emerald-300">
+                  К выдаче: {readyCount}
+                </span>
+              ) : null}
             </div>
           </div>
 
@@ -775,11 +851,14 @@ export function KitchenView({
                 isOverdue={isOverdue}
                 busy={busyOrderId === order.id}
                 isConfirmingCancel={confirmCancelId === order.id}
+                cancelReasonDraft={confirmCancelId === order.id ? cancelReasonDraft : ''}
+                onCancelReasonChange={setCancelReasonDraft}
                 onSelectRecipe={setRecipeLine}
                 onAccept={handleAccept}
                 onDelay={handleDelay}
                 onReady={handleReady}
-                onRequestCancel={setConfirmCancelId}
+                onIssue={handleIssue}
+                onRequestCancel={handleRequestCancel}
                 onAbortCancel={handleAbortCancel}
                 onConfirmCancel={handleConfirmCancel}
               />

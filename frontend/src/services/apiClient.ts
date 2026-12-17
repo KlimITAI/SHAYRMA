@@ -246,7 +246,7 @@ export const apiClient = {
     }).catch(() => undefined);
   },
 
-  getKitchenOrders: (status = 'active') =>
+  getKitchenOrders: (status = 'kds') =>
     apiRequest<{ orders: BackendOrder[] }>(`/api/kitchen/orders?status=${encodeURIComponent(status)}`),
 
   setWaitTime: (waitMinutes: ReadyTimeMinutes) =>
@@ -341,10 +341,18 @@ export const apiClient = {
       { method: 'POST', body: JSON.stringify(paymentMethod ? { paymentMethod } : {}) },
     ),
 
-  cancelOrder: (orderId: number, stockAction?: 'return' | 'writeoff') =>
+  issueOrder: (orderId: number) =>
+    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/issue`, {
+      method: 'POST',
+    }),
+
+  cancelOrder: (orderId: number, stockAction?: 'return' | 'writeoff', cancelReason?: string) =>
     apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/cancel`, {
       method: 'POST',
-      body: JSON.stringify(stockAction ? { stockAction } : {}),
+      body: JSON.stringify({
+        ...(stockAction ? { stockAction } : {}),
+        ...(cancelReason?.trim() ? { cancelReason: cancelReason.trim() } : {}),
+      }),
     }),
 
   getKitchenStock: () => apiRequest<KitchenStockSummary>('/api/kitchen/stock'),

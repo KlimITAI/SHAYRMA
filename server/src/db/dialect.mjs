@@ -111,27 +111,42 @@ export async function openSqlAdapter(databaseUrl) {
   sqlite.exec('PRAGMA temp_store = MEMORY;');
   sqlite.exec('PRAGMA wal_autocheckpoint = 1000;');
   const rootExec = createSqliteExecutor(sqlite);
+  let sqliteLockChain = Promise.resolve();
+
+  function withSqliteLock(task) {
+    const run = sqliteLockChain.then(task, task);
+    sqliteLockChain = run.catch(() => undefined);
+    return run;
+  }
 
   return {
     ...rootExec,
     filePath: filePath === ':memory:' ? null : path.resolve(filePath),
     async transaction(fn) {
-      sqlite.exec('BEGIN IMMEDIATE');
-      try {
-        const result = await fn(rootExec);
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
+      return withSqliteLock(async () => {
+        sqlite.exec('BEGIN IMMEDIATE');
+        try {
+          const result = await fn(rootExec);
+          sqlite.exec('COMMIT');
+          return result;
+        } catch (error) {
+          try {
+            sqlite.exec('ROLLBACK');
+          } catch {
+            // Ignore rollback error if transaction was already closed
+          }
+          throw error;
+        }
+      });
     },
     async backupToFile(destFilePath) {
-      const target = path.resolve(destFilePath);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const escaped = target.replace(/'/g, "''");
-      sqlite.exec(`VACUUM INTO '${escaped}'`);
-      return { supported: true, filePath: target };
+      return withSqliteLock(async () => {
+        const target = path.resolve(destFilePath);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        const escaped = target.replace(/'/g, "''");
+        sqlite.exec(`VACUUM INTO '${escaped}'`);
+        return { supported: true, filePath: target };
+      });
     },
     async close() {
       try {

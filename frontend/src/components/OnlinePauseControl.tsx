@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ChevronDown, ChevronUp, Flame, PauseCircle, PlayCircle } from 'lucide-react';
+import { useServerSyncedNow } from '../hooks/useServerSyncedNow';
 import type { ShopSettings } from '../types/menu';
 import { resolveActiveOnlinePause } from '../utils/menuLogic';
 
@@ -21,19 +22,17 @@ function formatCountdownMmSs(totalSeconds: number | null): string {
 }
 
 export function OnlinePauseControl({ settings, onSetPause }: OnlinePauseControlProps) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState(false);
   const [reasonDraft, setReasonDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const nowMs = useServerSyncedNow(
+    settings?.serverNow,
+    Boolean(settings?.onlinePaused && !settings?.onlinePausedIndefinite),
+    1000,
+  );
 
   const pauseState = resolveActiveOnlinePause(settings, nowMs);
-
-  useEffect(() => {
-    if (!pauseState.paused || pauseState.indefinite) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [pauseState.indefinite, pauseState.paused]);
 
   const handleAction = async (opts: {
     minutes?: number | null;
@@ -53,7 +52,6 @@ export function OnlinePauseControl({ settings, onSetPause }: OnlinePauseControlP
       } else {
         setExpanded(false);
       }
-      setNowMs(Date.now());
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Не удалось изменить приём заказов');
     } finally {

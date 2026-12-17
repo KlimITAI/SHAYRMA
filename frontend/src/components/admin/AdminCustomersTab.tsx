@@ -129,7 +129,12 @@ export function AdminCustomersTab({
               setSavingThreshold(true);
               setThresholdFeedback(null);
               try {
-                const res = await apiClient.setLargeOrderThreshold(Number(thresholdDraft) || 3000);
+                const parsedThreshold = Number(thresholdDraft);
+                const valueToSave =
+                  thresholdDraft.trim() !== '' && Number.isFinite(parsedThreshold) && parsedThreshold >= 0
+                    ? Math.round(parsedThreshold)
+                    : 3000;
+                const res = await apiClient.setLargeOrderThreshold(valueToSave);
                 onSettingsUpdated?.(res.settings);
                 setThresholdFeedback(`Сохранено: от ${res.largeOrderThresholdRub} ₽`);
               } catch (err) {

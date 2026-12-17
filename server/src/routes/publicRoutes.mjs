@@ -199,6 +199,7 @@ export function createPublicRoutes({
       firstName: targetName,
       role: 'admin',
     });
+    hub?.syncUserSession?.(user);
 
     const token = signSessionToken(
       {

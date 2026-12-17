@@ -27,6 +27,7 @@ async function startTestServer(adminIds = 'telegram:100') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-api-'));
   const config = {
     port: 0,
+    dataDir: dir,
     databaseUrl: `file:${path.join(dir, 'api.db')}`,
     sessionSecret: 'test-session-secret',
     adminPasscode: 'pass-123',
@@ -57,6 +58,7 @@ async function startTestServer(adminIds = 'telegram:100') {
     async close() {
       await runtime.close();
       await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
     },
   };
 }
@@ -225,6 +227,7 @@ describe('REST API permissions, guest isolation, kitchen, inventory, and admin e
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-ws-'));
     const config = {
       port: 0,
+      dataDir: dir,
       databaseUrl: `file:${path.join(dir, 'ws.db')}`,
       sessionSecret: 'ws-secret',
       adminPasscode: 'pass-123',
@@ -296,6 +299,7 @@ describe('REST API permissions, guest isolation, kitchen, inventory, and admin e
     } finally {
       await runtime.close();
       await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -313,6 +317,7 @@ describe('REST API permissions, guest isolation, kitchen, inventory, and admin e
 
     const config = {
       port: 0,
+      dataDir: dir,
       databaseUrl: `file:${path.join(dir, 'static.db')}`,
       sessionSecret: 'test-session-secret',
       adminPasscode: 'pass-123',
@@ -360,6 +365,7 @@ describe('REST API permissions, guest isolation, kitchen, inventory, and admin e
     } finally {
       await runtime.close();
       await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

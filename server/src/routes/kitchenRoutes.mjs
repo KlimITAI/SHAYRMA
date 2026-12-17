@@ -5,6 +5,13 @@ import { requireRole } from '../middleware/auth.mjs';
 export const SAUCE_APPLICATION_RULE =
   'Правило нанесения соуса: 30 г на основу лаваша + 30 г на овощи двумя полосами из дозатора.';
 
+function parseOrderIdParam(rawId) {
+  const clean = String(rawId || '').trim();
+  if (!/^\d+$/.test(clean)) return null;
+  const id = Number.parseInt(clean, 10);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 export function createKitchenRoutes({ db, hub, orderService, nowFn = () => new Date() }) {
   const router = Router();
   router.use(requireRole('cook', 'admin'));
@@ -132,29 +139,45 @@ export function createKitchenRoutes({ db, hub, orderService, nowFn = () => new D
   });
 
   router.post('/orders/:id/accept', async (req, res) => {
-    const order = await orderService.acceptOrder(Number(req.params.id));
-    res.json({ order });
+    const orderId = parseOrderIdParam(req.params.id);
+    if (!orderId) return res.status(400).json({ error: 'Некорректный ID заказа' });
+    const order = await orderService.acceptOrder(orderId);
+    return res.json({ order });
   });
 
   router.post('/orders/:id/delay', async (req, res) => {
+    const orderId = parseOrderIdParam(req.params.id);
+    if (!orderId) return res.status(400).json({ error: 'Некорректный ID заказа' });
     const extraMinutes = Number(req.body?.extraMinutes) || 15;
-    const order = await orderService.delayOrder(Number(req.params.id), extraMinutes);
-    res.json({ order });
+    const order = await orderService.delayOrder(orderId, extraMinutes);
+    return res.json({ order });
   });
 
   router.post('/orders/:id/ready', async (req, res) => {
-    const result = await orderService.markOrderReady(Number(req.params.id), {
+    const orderId = parseOrderIdParam(req.params.id);
+    if (!orderId) return res.status(400).json({ error: 'Некорректный ID заказа' });
+    const result = await orderService.markOrderReady(orderId, {
       paymentMethod: req.body?.paymentMethod || null,
     });
-    res.json(result);
+    return res.json(result);
+  });
+
+  router.post('/orders/:id/issue', async (req, res) => {
+    const orderId = parseOrderIdParam(req.params.id);
+    if (!orderId) return res.status(400).json({ error: 'Некорректный ID заказа' });
+    const order = await orderService.issueOrder(orderId);
+    return res.json({ order });
   });
 
   router.post('/orders/:id/cancel', async (req, res) => {
-    const order = await orderService.cancelOrder(Number(req.params.id), {
+    const orderId = parseOrderIdParam(req.params.id);
+    if (!orderId) return res.status(400).json({ error: 'Некорректный ID заказа' });
+    const order = await orderService.cancelOrder(orderId, {
       stockAction: req.body?.stockAction || null,
+      cancelReason: req.body?.cancelReason || '',
       actorUserId: req.authUser.id,
     });
-    res.json({ order });
+    return res.json({ order });
   });
 
   return router;

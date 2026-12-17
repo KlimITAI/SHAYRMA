@@ -8,9 +8,13 @@ interface UseModalBehaviorOptions {
   disableEscape?: boolean;
 }
 
+let activeScrollLocks = 0;
+let savedBodyOverflow = '';
+const escapeModalStack: symbol[] = [];
+
 /**
- * Applies modal scroll locking, one-time initial focus on open, and Escape handling
- * without re-focusing when parent re-renders pass new callback identities.
+ * Applies ref-counted modal scroll locking, one-time initial focus on open, and stacked Escape handling
+ * so nested/consecutive modals never leave body scroll locked or close underlying layers.
  */
 export function useModalBehavior({
   isOpen,
@@ -28,23 +32,35 @@ export function useModalBehavior({
     initialFocusRef?.current?.focus();
 
     if (!lockScroll) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (activeScrollLocks === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    activeScrollLocks += 1;
     return () => {
-      document.body.style.overflow = previousOverflow;
+      activeScrollLocks = Math.max(0, activeScrollLocks - 1);
+      if (activeScrollLocks === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
     };
   }, [isOpen, initialFocusRef, lockScroll]);
 
   useEffect(() => {
     if (!isOpen || disableEscape) return;
+    const modalToken = Symbol('modal');
+    escapeModalStack.push(modalToken);
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && escapeModalStack[escapeModalStack.length - 1] === modalToken) {
         onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      const idx = escapeModalStack.lastIndexOf(modalToken);
+      if (idx !== -1) {
+        escapeModalStack.splice(idx, 1);
+      }
     };
   }, [isOpen, disableEscape]);
 }

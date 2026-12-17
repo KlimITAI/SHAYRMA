@@ -73,6 +73,7 @@ export function createBotUpdateHandler({
   orderService,
   versionResolver = null,
   notifications = null,
+  hub = null,
   maxBotContext = null,
   fetchFn = globalThis.fetch,
 }) {
@@ -165,6 +166,7 @@ export function createBotUpdateHandler({
 
   async function executeStaffAction(platform, senderUserId, dataString) {
     if (!dataString || !dataString.startsWith('order:')) return { ok: false, reason: 'unknown_action' };
+    if (!senderUserId && senderUserId !== 0) return { ok: false, reason: 'forbidden' };
     const [, rawOrderId, action] = dataString.split(':');
     const orderId = Number.parseInt(rawOrderId, 10);
     if (!Number.isFinite(orderId)) return { ok: false, reason: 'invalid_order' };
@@ -182,6 +184,7 @@ export function createBotUpdateHandler({
       if (action === 'accept') await orderService.acceptOrder(orderId);
       else if (action === 'delay') await orderService.delayOrder(orderId, 15);
       else if (action === 'ready') await orderService.markOrderReady(orderId);
+      else if (action === 'issue') await orderService.issueOrder(orderId);
       else if (action === 'cancel') await orderService.cancelOrder(orderId);
       return { ok: true };
     } catch (err) {
@@ -213,6 +216,9 @@ export function createBotUpdateHandler({
       });
       if (!res.ok) {
         return `Не удалось привязать профиль: ${res.error}`;
+      }
+      if (hub?.syncUserSession) {
+        hub.syncUserSession(res.user);
       }
       const roleLabel = res.user.role === 'admin' ? 'Администратор' : 'Повар';
       return `Профиль успешно привязан!\nПлатформа: ${platform} (ID ${platformUserId})\nРоль: ${roleLabel}\nУведомления о заказах и сменах теперь будут приходить сюда.`;
