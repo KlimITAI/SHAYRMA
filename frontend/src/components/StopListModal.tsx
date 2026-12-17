@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Ban, Check, X } from 'lucide-react';
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import type { AddonItem, DrinkItem, ShawarmaItem } from '../types/menu';
+import { haptic } from '../utils/haptics';
 
 interface StopListModalProps {
   isOpen: boolean;
@@ -28,6 +29,7 @@ export function StopListModal({
   if (!isOpen) return null;
 
   const handleToggle = async (kind: 'menu' | 'addon' | 'drink', id: string, currentStopped?: boolean) => {
+    haptic.select();
     const key = `${kind}:${id}`;
     setBusyKey(key);
     try {

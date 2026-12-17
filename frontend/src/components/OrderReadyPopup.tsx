@@ -3,6 +3,7 @@ import { BellRing, CheckCircle2, MapPin, ShoppingBag } from 'lucide-react';
 import { SPOT_ADDRESS } from '../data/menu';
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import type { BackendOrder } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { formatPriceRub } from '../utils/menuLogic';
 
 interface OrderReadyPopupProps {
@@ -81,7 +82,10 @@ export function OrderReadyPopup({ order, onAcknowledge }: OrderReadyPopupProps) 
         <button
           ref={okBtnRef}
           type="button"
-          onClick={() => onAcknowledge(order.id)}
+          onClick={() => {
+            haptic.tapLight();
+            onAcknowledge(order.id);
+          }}
           className="mt-5 flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl bg-emerald-600 px-5 py-3 text-[15px] font-extrabold text-white shadow-lg shadow-emerald-600/25 transition-colors hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
         >
           Понятно

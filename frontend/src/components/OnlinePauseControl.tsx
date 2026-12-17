@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ChevronDown, ChevronUp, Flame, PauseCircle, PlayCircle } from 'lucide-react';
 import { useServerSyncedNow } from '../hooks/useServerSyncedNow';
 import type { ShopSettings } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { resolveActiveOnlinePause } from '../utils/menuLogic';
 
 interface OnlinePauseControlProps {
@@ -47,12 +48,15 @@ export function OnlinePauseControl({ settings, onSetPause }: OnlinePauseControlP
         reason: opts.active === false ? '' : reasonDraft.trim(),
       });
       if (opts.active === false) {
+        haptic.success();
         setReasonDraft('');
         setExpanded(false);
       } else {
+        haptic.warning();
         setExpanded(false);
       }
     } catch (err) {
+      haptic.error();
       setErrorMsg(err instanceof Error ? err.message : 'Не удалось изменить приём заказов');
     } finally {
       setBusy(false);

@@ -1,6 +1,7 @@
 import { ChevronRight, ClipboardList, Flame, Shield, ShoppingBag, Store } from 'lucide-react';
 import logoPopoutImg from '../assets/logo-popout.png';
 import type { ShopSchedule, UserRole } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { getShopScheduleDisplay } from '../utils/menuLogic';
 
 export type ActiveAppView = 'storefront' | 'kitchen' | 'admin';
@@ -48,7 +49,10 @@ export function Header({
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={onOpenAbout}
+          onClick={() => {
+            haptic.tapLight();
+            onOpenAbout();
+          }}
           aria-label="О шаурмичной Любо-Шаурма и фото заведения"
           className="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-2xl pr-1 text-left transition-colors duration-150 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98] sm:gap-2.5 sm:pr-2"
         >
@@ -85,7 +89,10 @@ export function Header({
           {myOrdersCount > 0 ? (
             <button
               type="button"
-              onClick={onOpenMyOrders}
+              onClick={() => {
+                haptic.tapLight();
+                onOpenMyOrders();
+              }}
               aria-label={`Мои заказы (${activeOrdersCount > 0 ? activeOrdersCount : myOrdersCount})`}
               className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#1C1A18] px-2 text-[12px] font-semibold text-[#E5A93C] transition-colors hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] sm:gap-1.5 sm:px-2.5"
             >
@@ -101,7 +108,10 @@ export function Header({
 
           <button
             type="button"
-            onClick={onOpenCart}
+            onClick={() => {
+              haptic.tapLight();
+              onOpenCart();
+            }}
             aria-label={
               cartItemsCount > 0
                 ? `Открыть корзину, товаров: ${cartItemsCount}`
@@ -122,11 +132,14 @@ export function Header({
       {canSeeKitchen ? (
         <nav
           aria-label="Переключение рабочего режима"
-          className={`mt-2 grid ${canSeeAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 rounded-2xl bg-[#1A1816] p-1`}
+          className="mt-2 grid grid-cols-3 gap-1.5 rounded-2xl bg-[#1A1816] p-1"
         >
           <button
             type="button"
-            onClick={() => onSelectView('storefront')}
+            onClick={() => {
+              haptic.select();
+              onSelectView('storefront');
+            }}
             className={
               activeView === 'storefront'
                 ? 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C] px-2 text-[12px] font-bold text-white'
@@ -139,7 +152,10 @@ export function Header({
 
           <button
             type="button"
-            onClick={() => onSelectView('kitchen')}
+            onClick={() => {
+              haptic.select();
+              onSelectView('kitchen');
+            }}
             className={
               activeView === 'kitchen'
                 ? 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C] px-2 text-[12px] font-bold text-white'
@@ -153,7 +169,10 @@ export function Header({
           {canSeeAdmin ? (
             <button
               type="button"
-              onClick={() => onSelectView('admin')}
+              onClick={() => {
+                haptic.select();
+                onSelectView('admin');
+              }}
               className={
                 activeView === 'admin'
                   ? 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#E5A93C] px-2 text-[12px] font-extrabold text-[#121110]'

@@ -3,6 +3,7 @@ import { useModalBehavior } from '../hooks/useModalBehavior';
 import { Check, Crown, Minus, Plus, X } from 'lucide-react';
 import { ADDON_ITEMS, HERO_IMAGE, SHAWARMA_IMAGES } from '../data/menu';
 import type { AddonItem, ShawarmaItem } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import {
   calculateItemTotal,
   formatDecimalRu,
@@ -75,18 +76,21 @@ function CustomizeSheetBody({
   const totalPrice = calculateItemTotal(item.priceRub, selectedAddons, quantity);
 
   const toggleAddon = (id: string) => {
+    haptic.select();
     setSelectedAddonIds((prev) =>
       prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id],
     );
   };
 
   const toggleExclusion = (label: string) => {
+    haptic.select();
     setRemovedIngredients((prev) =>
       prev.includes(label) ? prev.filter((entry) => entry !== label) : [...prev, label],
     );
   };
 
   const handleConfirm = () => {
+    haptic.tapMedium();
     onAdd(item, quantity, selectedAddons, removedIngredients);
   };
 
@@ -170,7 +174,10 @@ function CustomizeSheetBody({
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                onClick={() => {
+                  haptic.tapLight();
+                  setQuantity((q) => Math.max(1, q - 1));
+                }}
                 disabled={quantity <= 1}
                 aria-label="Уменьшить количество"
                 className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] text-[#F7F2EA] transition-colors hover:bg-[#2A2622] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] disabled:cursor-not-allowed disabled:opacity-40"
@@ -182,7 +189,10 @@ function CustomizeSheetBody({
               </span>
               <button
                 type="button"
-                onClick={() => setQuantity((q) => Math.min(20, q + 1))}
+                onClick={() => {
+                  haptic.tapLight();
+                  setQuantity((q) => Math.min(20, q + 1));
+                }}
                 aria-label="Увеличить количество"
                 className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] text-[#F7F2EA] transition-colors hover:bg-[#2A2622] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
               >

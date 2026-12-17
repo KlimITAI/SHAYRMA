@@ -8,6 +8,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import type { ShopSettings } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { OnlinePauseControl } from './OnlinePauseControl';
 import { AdminCustomersTab } from './admin/AdminCustomersTab';
 import { AdminInventoryTab } from './admin/AdminInventoryTab';
@@ -69,6 +70,7 @@ export function AdminView({
     ) {
       return;
     }
+    haptic.select();
     setTabDirty(false);
     setActiveTab(nextTab);
   };

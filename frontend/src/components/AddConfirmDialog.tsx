@@ -3,6 +3,7 @@ import { useModalBehavior } from '../hooks/useModalBehavior';
 import { Check, ShoppingBag, X } from 'lucide-react';
 import { HERO_IMAGE, SHAWARMA_IMAGES } from '../data/menu';
 import type { AddonItem, ShawarmaItem } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { calculateItemTotal, formatPriceRub } from '../utils/menuLogic';
 
 export interface PendingCartAddition {
@@ -114,7 +115,10 @@ export function AddConfirmDialog({ pending, onCancel, onConfirm }: AddConfirmDia
         <div className="mt-4 grid grid-cols-2 gap-2.5">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => {
+              haptic.tapLight();
+              onCancel();
+            }}
             className="flex min-h-[46px] cursor-pointer items-center justify-center rounded-xl bg-[#262320] px-4 py-2.5 text-[14px] font-semibold text-[#E5DDD2] transition-colors hover:bg-[#322E2A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
           >
             Отмена
@@ -123,7 +127,10 @@ export function AddConfirmDialog({ pending, onCancel, onConfirm }: AddConfirmDia
           <button
             ref={confirmBtnRef}
             type="button"
-            onClick={() => onConfirm(pending)}
+            onClick={() => {
+              haptic.tapMedium();
+              onConfirm(pending);
+            }}
             className="flex min-h-[46px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C] px-4 py-2.5 text-[14px] font-bold text-white shadow-lg shadow-[#C8232C]/25 transition-colors hover:bg-[#DA2B35] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
           >
             <Check className="h-4 w-4" aria-hidden="true" />

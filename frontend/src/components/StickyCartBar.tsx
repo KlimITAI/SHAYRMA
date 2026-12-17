@@ -1,4 +1,5 @@
 import { ChevronRight, ShoppingBag } from 'lucide-react';
+import { haptic } from '../utils/haptics';
 import { formatPriceRub, pluralizePositions } from '../utils/menuLogic';
 
 interface StickyCartBarProps {
@@ -21,7 +22,10 @@ export function StickyCartBar({
       <div className="pointer-events-auto w-full max-w-[388px]">
         <button
           type="button"
-          onClick={onOpenCart}
+          onClick={() => {
+            haptic.tapLight();
+            onOpenCart();
+          }}
           className="flex min-h-[54px] w-full cursor-pointer items-center justify-between gap-3 rounded-2xl bg-[#C8232C] px-4 py-3 text-white shadow-xl shadow-black/60 ring-1 ring-white/15 transition-all duration-150 hover:bg-[#DA2B35] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
         >
           <div className="flex items-center gap-2.5">

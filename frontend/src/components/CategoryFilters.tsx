@@ -1,5 +1,6 @@
 import { CATEGORY_FILTERS } from '../data/menu';
 import type { FlavorCategoryId } from '../types/menu';
+import { haptic } from '../utils/haptics';
 
 interface CategoryFiltersProps {
   selectedCategory: FlavorCategoryId;
@@ -16,7 +17,10 @@ export function CategoryFilters({ selectedCategory, onSelectCategory }: Category
             key={filter.id}
             type="button"
             aria-pressed={isActive}
-            onClick={() => onSelectCategory(filter.id)}
+            onClick={() => {
+              haptic.select();
+              onSelectCategory(filter.id);
+            }}
             className={
               isActive
                 ? 'min-h-[38px] cursor-pointer whitespace-nowrap rounded-full bg-[#C8232C] px-2.5 py-1.5 text-[12.5px] font-semibold text-white transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.97]'

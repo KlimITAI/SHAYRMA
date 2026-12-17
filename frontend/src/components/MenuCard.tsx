@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { Crown, Flame, Plus, SlidersHorizontal } from 'lucide-react';
 import { HERO_IMAGE, SHAWARMA_IMAGES } from '../data/menu';
 import type { ShawarmaItem } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { formatDecimalRu, formatPriceRub } from '../utils/menuLogic';
 
 interface MenuCardProps {
@@ -35,7 +36,10 @@ export const MenuCard = memo(function MenuCard({
       <button
         type="button"
         disabled={stopped}
-        onClick={() => onCustomize(item)}
+        onClick={() => {
+          haptic.tapLight();
+          onCustomize(item);
+        }}
         aria-label={
           stopped
             ? `${item.name} — закончилось`
@@ -113,7 +117,10 @@ export const MenuCard = memo(function MenuCard({
           <>
             <button
               type="button"
-              onClick={() => onCustomize(item)}
+              onClick={() => {
+                haptic.tapLight();
+                onCustomize(item);
+              }}
               className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 py-2 text-[13px] font-semibold text-[#E5DDD2] transition-colors duration-150 hover:bg-[#302C28] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -122,7 +129,10 @@ export const MenuCard = memo(function MenuCard({
 
             <button
               type="button"
-              onClick={() => onQuickAdd(item)}
+              onClick={() => {
+                haptic.tapMedium();
+                onQuickAdd(item);
+              }}
               className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C8232C] px-4 py-2 text-[13px] font-bold text-white transition-colors duration-150 hover:bg-[#DA2B35] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />

@@ -3,6 +3,7 @@ import { useModalBehavior } from '../hooks/useModalBehavior';
 import { Armchair, CheckCircle2, Clock, MapPin, Phone, ShoppingBag } from 'lucide-react';
 import { SPOT_ADDRESS } from '../data/menu';
 import type { SubmittedOrder } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { formatPriceRub } from '../utils/menuLogic';
 
 interface OrderSuccessViewProps {
@@ -103,7 +104,10 @@ export function OrderSuccessView({ order, onReset }: OrderSuccessViewProps) {
         <button
           ref={buttonRef}
           type="button"
-          onClick={onReset}
+          onClick={() => {
+            haptic.tapLight();
+            onReset();
+          }}
           className="mt-5 flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl bg-[#C8232C] px-5 py-3 text-[15px] font-bold text-white transition-colors hover:bg-[#DA2B35] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
         >
           Вернуться в меню

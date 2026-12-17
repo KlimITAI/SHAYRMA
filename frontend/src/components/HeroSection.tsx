@@ -1,5 +1,6 @@
 import { ArrowDown, Clock, Flame } from 'lucide-react';
 import { HERO_IMAGE } from '../data/menu';
+import { haptic } from '../utils/haptics';
 import { HeroLivingScene } from './hero/HeroLivingScene';
 
 interface HeroSectionProps {
@@ -34,7 +35,10 @@ export function HeroSection({ onOrderClick }: HeroSectionProps) {
 
               <button
                 type="button"
-                onClick={onOrderClick}
+                onClick={() => {
+                  haptic.tapMedium();
+                  onOrderClick();
+                }}
                 className="mt-3 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#C8232C] px-4 py-2.5 text-[14px] font-bold text-white shadow-lg shadow-[#C8232C]/25 transition-all duration-150 hover:bg-[#DA2B35] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98]"
               >
                 <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />

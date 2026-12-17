@@ -6,10 +6,20 @@ export interface MiniAppUserHint {
   username?: string;
 }
 
+export type HapticImpactStyle = 'light' | 'medium' | 'heavy' | 'rigid' | 'soft';
+export type HapticNotificationType = 'error' | 'success' | 'warning';
+
+export interface MiniAppHapticFeedbackApi {
+  impactOccurred?: (style: HapticImpactStyle, disableVibrationFallback?: boolean) => void;
+  notificationOccurred?: (type: HapticNotificationType, disableVibrationFallback?: boolean) => void;
+  selectionChanged?: (disableVibrationFallback?: boolean) => void;
+}
+
 export interface TelegramWebAppApi {
   initData?: string;
   initDataUnsafe?: { user?: MiniAppUserHint };
   platform?: string;
+  HapticFeedback?: MiniAppHapticFeedbackApi;
   ready?: () => void;
   expand?: () => void;
   disableVerticalSwipes?: () => void;
@@ -21,6 +31,7 @@ export interface MaxWebAppApi {
   initData?: string;
   initDataUnsafe?: { user?: MiniAppUserHint };
   platform?: string | null;
+  HapticFeedback?: MiniAppHapticFeedbackApi;
   ready?: () => void;
   expand?: () => void;
   disableVerticalSwipes?: () => Promise<unknown> | void;

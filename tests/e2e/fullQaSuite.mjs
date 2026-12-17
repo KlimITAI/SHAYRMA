@@ -208,12 +208,24 @@ async function createQaEnvironment() {
 
     await context.addInitScript(
       ({ p, initDataStr, u }) => {
+        window.__hapticCalls = [];
         if (p === 'telegram') {
           window.Telegram = {
             WebApp: {
               initData: initDataStr,
               initDataUnsafe: { user: u },
               platform: 'android',
+              HapticFeedback: {
+                impactOccurred(style) {
+                  window.__hapticCalls.push({ sdk: 'telegram', method: 'impact', arg: style });
+                },
+                notificationOccurred(type) {
+                  window.__hapticCalls.push({ sdk: 'telegram', method: 'notification', arg: type });
+                },
+                selectionChanged() {
+                  window.__hapticCalls.push({ sdk: 'telegram', method: 'selection' });
+                },
+              },
               ready() {},
               expand() {},
               disableVerticalSwipes() {},
@@ -226,6 +238,17 @@ async function createQaEnvironment() {
             initData: initDataStr,
             initDataUnsafe: { user: u },
             platform: 'android',
+            HapticFeedback: {
+              impactOccurred(style, disableFallback) {
+                window.__hapticCalls.push({ sdk: 'max', method: 'impact', arg: style, disableFallback });
+              },
+              notificationOccurred(type, disableFallback) {
+                window.__hapticCalls.push({ sdk: 'max', method: 'notification', arg: type, disableFallback });
+              },
+              selectionChanged(disableFallback) {
+                window.__hapticCalls.push({ sdk: 'max', method: 'selection', disableFallback });
+              },
+            },
             ready() {},
             expand() {},
             disableVerticalSwipes() {},
@@ -526,6 +549,11 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       await cartDialog.getByRole('radio', { name: 'Через 15 мин' }).click();
       await cartDialog.getByRole('button', { name: 'Закрыть корзину' }).click();
       await sessionC.page.getByRole('dialog', { name: 'Ваш заказ' }).waitFor({ state: 'detached' });
+
+      const tgBlock2Haptics = await sessionC.page.evaluate(() => window.__hapticCalls || []);
+      assert.ok(tgBlock2Haptics.some((h) => h.sdk === 'telegram' && h.method === 'impact'), 'Telegram impactOccurred must trigger');
+      assert.ok(tgBlock2Haptics.some((h) => h.sdk === 'telegram' && h.method === 'selection'), 'Telegram selectionChanged must trigger');
+      assert.ok(tgBlock2Haptics.some((h) => h.sdk === 'telegram' && h.method === 'notification' && h.arg === 'error'), 'Telegram notificationOccurred(error) must trigger on validation failure');
 
       env.assertNoCollectedErrors('Block 2');
 
@@ -929,6 +957,12 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       await maxSuccess.getByRole('button', { name: 'Вернуться в меню' }).click();
       const overflowAfterSuccess = await sessionMax.page.evaluate(() => document.body.style.overflow);
       assert.notEqual(overflowAfterSuccess, 'hidden', 'Body scroll must unlock after closing CartSheet -> OrderSuccessView');
+      const maxHaptics = await sessionMax.page.evaluate(() => window.__hapticCalls || []);
+      assert.ok(maxHaptics.some((h) => h.sdk === 'max' && h.method === 'impact' && h.disableFallback === false), 'MAX HapticFeedback.impactOccurred must trigger');
+      assert.ok(maxHaptics.some((h) => h.sdk === 'max' && h.method === 'notification' && h.arg === 'success'), 'MAX HapticFeedback.notificationOccurred(success) must trigger on checkout');
+      const tgHaptics = await sessionC.page.evaluate(() => window.__hapticCalls || []);
+      assert.ok(tgHaptics.some((h) => h.sdk === 'telegram' && h.method === 'impact'), 'Telegram impactOccurred must trigger after reload');
+      assert.ok(tgHaptics.some((h) => h.sdk === 'telegram' && h.method === 'notification' && h.arg === 'success'), 'Telegram notificationOccurred(success) must trigger');
 
       const maxCardB = sessionB.page.locator('article').filter({ hasText: `#${maxOrderNum}` }).first();
       await maxCardB.waitFor();

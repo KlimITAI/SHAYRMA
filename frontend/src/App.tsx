@@ -52,6 +52,7 @@ import type {
   ShopSettings,
 } from './types/menu';
 import { APP_VERSION, checkAndReloadIfStale } from './utils/appVersion';
+import { haptic } from './utils/haptics';
 import {
   isKitchenAudioUnlocked,
   playKitchenOrderChime,
@@ -152,6 +153,7 @@ function AppShell({
 
     setFlashBannerText(`Новый онлайн-заказ #${order.orderNumber} (${order.source.toUpperCase()})`);
     setIncomingFlashActive(true);
+    haptic.incomingOrder();
     if (flashTimerRef.current !== null) {
       window.clearTimeout(flashTimerRef.current);
     }
@@ -477,6 +479,7 @@ function AppShell({
           const currentUser = authUserRef.current;
           if (overdueOrder && currentUser && (currentUser.role === 'cook' || currentUser.role === 'admin')) {
             setOverdueOrderIds((prev) => (prev.includes(overdueOrder.id) ? prev : [...prev, overdueOrder.id]));
+            haptic.warning();
             setFlashBannerText(`⚠️ Заказ #${overdueOrder.orderNumber} висит непринятым больше 5 минут!`);
             setIncomingFlashActive(true);
             if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
@@ -512,6 +515,9 @@ function AppShell({
             order.platform === currentUser.platform &&
             order.platformUserId === currentUser.platformUserId
           ) {
+            if (msg.event === 'order:updated' && order.status === 'ready') {
+              haptic.success();
+            }
             setMyOrders((prev) => {
               const exists = prev.some((o) => o.id === order.id);
               return exists ? prev.map((o) => (o.id === order.id ? order : o)) : [order, ...prev];
@@ -748,6 +754,7 @@ function AppShell({
         setIsCartOpen(true);
       }
       if (built.skippedItems.length > 0) {
+        if (built.addedCount === 0) haptic.warning();
         const listStr = built.skippedItems.join(', ');
         showRepeatNotice(
           built.addedCount === 0
@@ -790,6 +797,7 @@ function AppShell({
       if (ok) setAudioUnlocked(true);
     });
     const res = await apiClient.adminLogin(passcode);
+    haptic.success();
     setAuthUser(res.user);
     setSessionToken(res.token);
     await refreshKitchenOrders();

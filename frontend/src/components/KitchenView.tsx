@@ -34,6 +34,7 @@ import type {
   UserRole,
 } from '../types/menu';
 import { formatPriceRub } from '../utils/menuLogic';
+import { haptic } from '../utils/haptics';
 import { CookStockModal } from './kitchen/CookStockModal';
 import { CookTechCardsTab } from './kitchen/CookTechCardsTab';
 import { RecipeSheetModal } from './kitchen/RecipeSheetModal';
@@ -556,6 +557,7 @@ export function KitchenView({
     try {
       await actionFn();
     } catch (error) {
+      haptic.error();
       setActionError(
         error instanceof Error ? error.message : 'Не удалось выполнить действие, проверьте связь с сервером',
       );
@@ -567,32 +569,48 @@ export function KitchenView({
   }, []);
 
   const handleAccept = useCallback(
-    (id: number) => void runOrderAction(id, () => onAcceptOrder(id)),
+    (id: number) => {
+      haptic.tapMedium();
+      void runOrderAction(id, () => onAcceptOrder(id));
+    },
     [onAcceptOrder, runOrderAction],
   );
   const handleDelay = useCallback(
-    (id: number) => void runOrderAction(id, () => onDelayOrder(id)),
+    (id: number) => {
+      haptic.select();
+      void runOrderAction(id, () => onDelayOrder(id));
+    },
     [onDelayOrder, runOrderAction],
   );
   const handleReady = useCallback(
-    (id: number) => void runOrderAction(id, () => onReadyOrder(id)),
+    (id: number) => {
+      haptic.success();
+      void runOrderAction(id, () => onReadyOrder(id));
+    },
     [onReadyOrder, runOrderAction],
   );
   const handleIssue = useCallback(
-    (id: number) => void runOrderAction(id, () => onIssueOrder(id)),
+    (id: number) => {
+      haptic.tapMedium();
+      void runOrderAction(id, () => onIssueOrder(id));
+    },
     [onIssueOrder, runOrderAction],
   );
   const handleRequestCancel = useCallback((id: number) => {
+    haptic.warning();
     setCancelReasonDraft('');
     setConfirmCancelId(id);
   }, []);
   const handleAbortCancel = useCallback(() => {
+    haptic.tapLight();
     setCancelReasonDraft('');
     setConfirmCancelId(null);
   }, []);
   const handleConfirmCancel = useCallback(
-    (id: number, stockAction?: 'return' | 'writeoff', cancelReason?: string) =>
-      void runOrderAction(id, () => onCancelOrder(id, stockAction, cancelReason)),
+    (id: number, stockAction?: 'return' | 'writeoff', cancelReason?: string) => {
+      haptic.warning();
+      void runOrderAction(id, () => onCancelOrder(id, stockAction, cancelReason));
+    },
     [onCancelOrder, runOrderAction],
   );
 
@@ -639,7 +657,10 @@ export function KitchenView({
 
           <button
             type="button"
-            onClick={() => setIsWindowOpen(true)}
+            onClick={() => {
+              haptic.tapLight();
+              setIsWindowOpen(true);
+            }}
             className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-4 text-[13.5px] font-extrabold text-white shadow-md shadow-[#C8232C]/25 transition-colors hover:bg-[#DA2B35]"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
@@ -733,7 +754,10 @@ export function KitchenView({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setKitchenTab('orders')}
+              onClick={() => {
+                haptic.select();
+                setKitchenTab('orders');
+              }}
               className={
                 kitchenTab === 'orders'
                   ? 'min-h-[40px] cursor-pointer rounded-xl bg-[#C8232C] px-4 text-[13px] font-bold text-white'
@@ -744,7 +768,10 @@ export function KitchenView({
             </button>
             <button
               type="button"
-              onClick={() => setKitchenTab('recipes')}
+              onClick={() => {
+                haptic.select();
+                setKitchenTab('recipes');
+              }}
               className={
                 kitchenTab === 'recipes'
                   ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-4 text-[13px] font-bold text-white'
@@ -770,10 +797,13 @@ export function KitchenView({
                     key={minutes}
                     type="button"
                     onClick={async () => {
+                      haptic.select();
                       setActionError(null);
                       try {
                         await onChangeWaitTime(minutes);
+                        haptic.success();
                       } catch (error) {
+                        haptic.error();
                         setActionError(
                           error instanceof Error ? error.message : 'Не удалось обновить время ожидания',
                         );

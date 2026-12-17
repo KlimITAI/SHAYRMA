@@ -8,6 +8,7 @@ import type {
   ReadyTimeMinutes,
   ShawarmaItem,
 } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { calculateItemTotal, formatPriceRub, getAddonsForShawarma } from '../utils/menuLogic';
 
 interface WindowOrderModalProps {
@@ -67,12 +68,14 @@ export function WindowOrderModal({
   const totalRub = dish ? calculateItemTotal(dish.priceRub, pickedAddons, quantity) : 0;
 
   const toggleAddon = (id: string) => {
+    haptic.select();
     setSelectedAddonIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
   };
 
   const toggleRemoved = (label: string) => {
+    haptic.select();
     setRemovedIngredients((prev) =>
       prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label],
     );
@@ -81,9 +84,11 @@ export function WindowOrderModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dish) {
+      haptic.error();
       setError('Все блюда сейчас в стоп-листе');
       return;
     }
+    haptic.tapMedium();
     setError(null);
     setSubmitting(true);
     try {
@@ -103,12 +108,14 @@ export function WindowOrderModal({
           },
         ],
       });
+      haptic.success();
       setQuantity(1);
       setSelectedAddonIds([]);
       setRemovedIngredients([]);
       setComment('');
       onClose();
     } catch (err) {
+      haptic.error();
       setError(err instanceof Error ? err.message : 'Ошибка создания заказа');
     } finally {
       setSubmitting(false);

@@ -20,6 +20,7 @@ import { useModalBehavior } from '../hooks/useModalBehavior';
 import { useServerSyncedNow } from '../hooks/useServerSyncedNow';
 import { useCart } from '../state/CartContext';
 import type { AuthUser, DrinkItem, MiniAppPlatform, ShopSchedule, ShopSettings } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import {
   calculateItemTotal,
   formatPriceRub,
@@ -121,23 +122,28 @@ function CartSheetBody({
   const handleConfirm = async () => {
     setSubmitError(null);
     if (!isAcceptingOnline) {
+      haptic.error();
       setSubmitError(blockedMessage || 'Онлайн-заказы сейчас закрыты');
       return;
     }
 
     if (isPhoneRequired || state.phone.trim().length > 0) {
       if (!isValidPhoneNumber(state.phone)) {
+        haptic.error();
         setPhoneError('Укажите номер телефона для связи (минимум 10 цифр)');
         phoneInputRef.current?.focus();
         return;
       }
     }
 
+    haptic.tapMedium();
     setIsSubmitting(true);
     try {
       await onSubmitOrder();
+      haptic.success();
       onClose();
     } catch (error) {
+      haptic.error();
       setSubmitError(error instanceof Error ? error.message : 'Не удалось оформить заказ');
     } finally {
       setIsSubmitting(false);
@@ -173,7 +179,10 @@ function CartSheetBody({
             {meta.totalItemsCount > 0 ? (
               <button
                 type="button"
-                onClick={actions.clearCart}
+                onClick={() => {
+                  haptic.warning();
+                  actions.clearCart();
+                }}
                 aria-label="Очистить корзину"
                 className="inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[12px] font-semibold text-[#B9B0A4] transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
               >
@@ -255,7 +264,10 @@ function CartSheetBody({
                       <div className="mt-3 flex items-center justify-end gap-2">
                         <button
                           type="button"
-                          onClick={() => actions.updateShawarmaQty(line.key, -1)}
+                          onClick={() => {
+                            haptic.tapLight();
+                            actions.updateShawarmaQty(line.key, -1);
+                          }}
                           aria-label={`Уменьшить ${line.item.name}`}
                           className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] text-[#F7F2EA] transition-colors hover:bg-[#2A2622] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
                         >
@@ -270,7 +282,10 @@ function CartSheetBody({
                         </span>
                         <button
                           type="button"
-                          onClick={() => actions.updateShawarmaQty(line.key, 1)}
+                          onClick={() => {
+                            haptic.tapLight();
+                            actions.updateShawarmaQty(line.key, 1);
+                          }}
                           aria-label={`Увеличить ${line.item.name}`}
                           className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] text-[#F7F2EA] transition-colors hover:bg-[#2A2622] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
                         >
@@ -319,7 +334,10 @@ function CartSheetBody({
                       ) : qty === 0 ? (
                         <button
                           type="button"
-                          onClick={() => actions.toggleDrinkQty(drink, 1)}
+                          onClick={() => {
+                            haptic.tapLight();
+                            actions.toggleDrinkQty(drink, 1);
+                          }}
                           className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#262320] px-3 py-1.5 text-[13px] font-semibold text-[#F7F2EA] transition-colors hover:bg-[#322E2A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
                         >
                           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -329,7 +347,10 @@ function CartSheetBody({
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => actions.toggleDrinkQty(drink, -1)}
+                            onClick={() => {
+                              haptic.tapLight();
+                              actions.toggleDrinkQty(drink, -1);
+                            }}
                             aria-label={`Уменьшить ${drink.name}`}
                             className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] text-[#F7F2EA] hover:bg-[#2A2622] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
                           >
@@ -340,7 +361,10 @@ function CartSheetBody({
                           </span>
                           <button
                             type="button"
-                            onClick={() => actions.toggleDrinkQty(drink, 1)}
+                            onClick={() => {
+                              haptic.tapLight();
+                              actions.toggleDrinkQty(drink, 1);
+                            }}
                             aria-label={`Увеличить ${drink.name}`}
                             className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#1C1A18] text-[#F7F2EA] hover:bg-[#2A2622] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
                           >
@@ -366,7 +390,10 @@ function CartSheetBody({
                   type="button"
                   role="radio"
                   aria-checked={state.fulfillment === 'pickup'}
-                  onClick={() => actions.setFulfillment('pickup')}
+                  onClick={() => {
+                    haptic.select();
+                    actions.setFulfillment('pickup');
+                  }}
                   className={
                     state.fulfillment === 'pickup'
                       ? 'flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#C8232C]/18 px-3 py-2.5 text-[13px] font-bold text-white ring-1 ring-[#C8232C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]'
@@ -381,7 +408,10 @@ function CartSheetBody({
                   type="button"
                   role="radio"
                   aria-checked={state.fulfillment === 'dine_in'}
-                  onClick={() => actions.setFulfillment('dine_in')}
+                  onClick={() => {
+                    haptic.select();
+                    actions.setFulfillment('dine_in');
+                  }}
                   className={
                     state.fulfillment === 'dine_in'
                       ? 'flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#C8232C]/18 px-3 py-2.5 text-[13px] font-bold text-white ring-1 ring-[#C8232C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]'
@@ -421,7 +451,10 @@ function CartSheetBody({
                       type="button"
                       role="radio"
                       aria-checked={active}
-                      onClick={() => actions.setReadyMinutes(minutes)}
+                      onClick={() => {
+                        haptic.select();
+                        actions.setReadyMinutes(minutes);
+                      }}
                       className={
                         active
                           ? 'min-h-[44px] cursor-pointer rounded-xl bg-[#E5A93C]/18 px-2 py-2 text-[13px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]'
@@ -453,7 +486,10 @@ function CartSheetBody({
                       type="button"
                       role="radio"
                       aria-checked={active}
-                      onClick={() => actions.setPaymentMethod(method)}
+                      onClick={() => {
+                        haptic.select();
+                        actions.setPaymentMethod(method);
+                      }}
                       className={
                         active
                           ? 'min-h-[42px] cursor-pointer rounded-xl bg-[#E5A93C]/18 px-2 py-2 text-[12.5px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]'

@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { Check, CheckCircle2, Clock, Flame, RotateCcw, X, XCircle } from 'lucide-react';
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import type { BackendOrder, OrderStatus } from '../types/menu';
+import { haptic } from '../utils/haptics';
 import { formatPriceRub } from '../utils/menuLogic';
 
 interface MyOrdersModalProps {
@@ -130,7 +131,10 @@ export function MyOrdersModal({ isOpen, orders, onRepeatOrder, onClose }: MyOrde
                     <div className="mt-3 flex justify-end border-t border-white/[0.05] pt-2.5">
                       <button
                         type="button"
-                        onClick={() => onRepeatOrder(order)}
+                        onClick={() => {
+                          haptic.tapMedium();
+                          onRepeatOrder(order);
+                        }}
                         className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A]"
                       >
                         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
