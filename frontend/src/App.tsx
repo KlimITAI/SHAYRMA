@@ -30,7 +30,11 @@ const StaffLoginModal = lazy(() =>
   import('./components/StaffLoginModal').then((m) => ({ default: m.StaffLoginModal })),
 );
 import { ADDON_ITEMS, DRINK_ITEMS, SHAWARMA_ITEMS, SPOT_ADDRESS } from './data/menu';
-import { apiClient, getStoredSessionToken, resolveApiBaseUrl } from './services/apiClient';
+import {
+  apiClient,
+  getStoredSessionToken,
+  resolveApiBaseUrl,
+} from './services/apiClient';
 import { connectRealtimeWs } from './services/wsClient';
 import { CartProvider, useCart } from './state/CartContext';
 import type {
@@ -80,7 +84,10 @@ function AppShell({
 
   const [myOrders, setMyOrders] = useState<BackendOrder[]>([]);
   const [kitchenOrders, setKitchenOrders] = useState<BackendOrder[]>([]);
-  const [adminRefreshKey, setAdminRefreshKey] = useState(0);
+  const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
+  const [inventoryRefreshKey, setInventoryRefreshKey] = useState(0);
+  const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
+  const [wsConnected, setWsConnected] = useState(true);
 
   const [activeView, setActiveView] = useState<ActiveAppView>('storefront');
   const [selectedCategory, setSelectedCategory] = useState<FlavorCategoryId>('all');
@@ -91,11 +98,22 @@ function AppShell({
   const [isMyOrdersOpen, setIsMyOrdersOpen] = useState(false);
   const [isStaffLoginOpen, setIsStaffLoginOpen] = useState(false);
 
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lyubo_kds_audio_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [audioUnlocked, setAudioUnlocked] = useState(() => isKitchenAudioUnlocked());
   const [flashBannerText, setFlashBannerText] = useState<string | null>(null);
+  const [incomingFlashActive, setIncomingFlashActive] = useState(false);
   const playedOrderIdsRef = useRef<Set<number>>(new Set());
   const pendingOrderSoundRef = useRef(false);
   const flashTimerRef = useRef<number | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const audioEnabledRef = useRef(audioEnabled);
+  audioEnabledRef.current = audioEnabled;
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
 
@@ -110,21 +128,48 @@ function AppShell({
     }
 
     setFlashBannerText(`Новый онлайн-заказ #${order.orderNumber} (${order.source.toUpperCase()})`);
+    setIncomingFlashActive(true);
     if (flashTimerRef.current !== null) {
       window.clearTimeout(flashTimerRef.current);
+    }
+    if (pulseTimerRef.current !== null) {
+      window.clearTimeout(pulseTimerRef.current);
     }
     flashTimerRef.current = window.setTimeout(() => {
       setFlashBannerText(null);
       flashTimerRef.current = null;
     }, 8000);
+    pulseTimerRef.current = window.setTimeout(() => {
+      setIncomingFlashActive(false);
+      pulseTimerRef.current = null;
+    }, 4500);
 
-    void playKitchenOrderChime().then((played) => {
-      if (played) {
-        setAudioUnlocked(true);
-        pendingOrderSoundRef.current = false;
-      } else {
-        pendingOrderSoundRef.current = true;
+    if (audioEnabledRef.current) {
+      void playKitchenOrderChime().then((played) => {
+        if (played) {
+          setAudioUnlocked(true);
+          pendingOrderSoundRef.current = false;
+        } else {
+          pendingOrderSoundRef.current = true;
+        }
+      });
+    }
+  }, []);
+
+  const handleToggleAudio = useCallback(() => {
+    setAudioEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('lyubo_kds_audio_enabled', String(next));
+      } catch {
+        // Ignore storage restrictions
       }
+      if (next) {
+        void unlockKitchenAudio().then((ok) => {
+          if (ok) setAudioUnlocked(true);
+        });
+      }
+      return next;
     });
   }, []);
 
@@ -191,15 +236,23 @@ function AppShell({
         if (!active || reloading) return;
 
         const needsSession = !getStoredSessionToken() || detected !== 'web';
-        const [boot, authRes] = await Promise.all([
+        const [boot, initialAuthRes] = await Promise.all([
           refreshBootstrap(),
           needsSession ? apiClient.authenticatePlatform(getPlatformAuthPayload()) : Promise.resolve(null),
         ]);
         if (!active) return;
 
-        const activeUser = authRes?.user || boot.me;
-        if (authRes?.token) {
-          setSessionToken(authRes.token);
+        let activeAuthRes = initialAuthRes;
+        if (!activeAuthRes && !boot.me) {
+          activeAuthRes = await apiClient
+            .authenticatePlatform(getPlatformAuthPayload())
+            .catch(() => null);
+          if (!active) return;
+        }
+
+        const activeUser = activeAuthRes?.user || boot.me;
+        if (activeAuthRes?.token) {
+          setSessionToken(activeAuthRes.token);
         }
         setAuthUser(activeUser);
 
@@ -246,60 +299,129 @@ function AppShell({
   }, [runVersionCheck]);
 
   useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+      if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    let lastErrorAt = 0;
+    let errorBudget = 5;
+
+    const sendTelemetry = (message: string, source: string, stack?: string) => {
+      const now = Date.now();
+      if (now - lastErrorAt < 2500 || errorBudget <= 0) return;
+      lastErrorAt = now;
+      errorBudget -= 1;
+      void apiClient.reportClientError({
+        message: String(message || 'Unknown error').slice(0, 400),
+        source,
+        stack: stack ? String(stack).slice(0, 800) : undefined,
+        version: APP_VERSION,
+        platform,
+      });
+    };
+
+    const handleError = (event: ErrorEvent) => {
+      sendTelemetry(event.message || 'Window error', event.filename || 'window.onerror', event.error?.stack);
+    };
+    const handleRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason as { message?: string; stack?: string } | string | undefined;
+      const msg = typeof reason === 'string' ? reason : reason?.message || 'Unhandled promise rejection';
+      const stack = typeof reason === 'object' && reason ? reason.stack : undefined;
+      sendTelemetry(msg, 'unhandledrejection', stack);
+    };
+
+    window.addEventListener('error', handleError);
+    window.addEventListener('unhandledrejection', handleRejection);
+    return () => {
+      window.removeEventListener('error', handleError);
+      window.removeEventListener('unhandledrejection', handleRejection);
+    };
+  }, [platform]);
+
+  useEffect(() => {
     if (!backendOnline || !sessionToken) return;
 
-    const disconnect = connectRealtimeWs(sessionToken, (msg) => {
-      if (msg.event === 'settings:updated') {
-        const wait = (msg.payload as { waitMinutes?: ReadyTimeMinutes })?.waitMinutes;
-        if (wait) {
-          setSettings((prev) => (prev ? { ...prev, waitMinutes: wait } : prev));
-          onDefaultWaitChanged(wait);
-        }
-      } else if (msg.event === 'catalog:updated') {
-        void refreshBootstrap().catch(() => undefined);
-        setAdminRefreshKey((k) => k + 1);
-      } else if (msg.event === 'inventory:updated') {
-        setAdminRefreshKey((k) => k + 1);
-      } else if (msg.event === 'order:created' || msg.event === 'order:updated') {
-        const order = (msg.payload as { order?: BackendOrder })?.order;
-        if (!order) return;
+    const disconnect = connectRealtimeWs(
+      sessionToken,
+      (msg) => {
+        if (msg.event === 'settings:updated') {
+          const wait = (msg.payload as { waitMinutes?: ReadyTimeMinutes })?.waitMinutes;
+          if (wait) {
+            setSettings((prev) => (prev ? { ...prev, waitMinutes: wait } : prev));
+            onDefaultWaitChanged(wait);
+          }
+        } else if (msg.event === 'catalog:updated') {
+          void refreshBootstrap().catch(() => undefined);
+          setCatalogRefreshKey((k) => k + 1);
+        } else if (msg.event === 'inventory:updated') {
+          setInventoryRefreshKey((k) => k + 1);
+        } else if (msg.event === 'order:created' || msg.event === 'order:updated') {
+          const order = (msg.payload as { order?: BackendOrder })?.order;
+          if (!order) return;
 
-        const currentUser = authUserRef.current;
-        if (
-          currentUser &&
-          order.platform === currentUser.platform &&
-          order.platformUserId === currentUser.platformUserId
-        ) {
-          setMyOrders((prev) => {
-            const exists = prev.some((o) => o.id === order.id);
-            return exists ? prev.map((o) => (o.id === order.id ? order : o)) : [order, ...prev];
-          });
-        }
+          const currentUser = authUserRef.current;
+          if (
+            currentUser &&
+            order.platform === currentUser.platform &&
+            order.platformUserId === currentUser.platformUserId
+          ) {
+            setMyOrders((prev) => {
+              const exists = prev.some((o) => o.id === order.id);
+              return exists ? prev.map((o) => (o.id === order.id ? order : o)) : [order, ...prev];
+            });
+          }
 
-        if (currentUser && (currentUser.role === 'cook' || currentUser.role === 'admin')) {
-          setKitchenOrders((prev) => {
-            const isActive = order.status === 'pending' || order.status === 'preparing';
-            const exists = prev.some((o) => o.id === order.id);
-            if (!isActive) {
-              return prev.filter((o) => o.id !== order.id);
+          if (currentUser && (currentUser.role === 'cook' || currentUser.role === 'admin')) {
+            setKitchenOrders((prev) => {
+              const isActive = order.status === 'pending' || order.status === 'preparing';
+              const exists = prev.some((o) => o.id === order.id);
+              if (!isActive) {
+                return prev.filter((o) => o.id !== order.id);
+              }
+              return exists ? prev.map((o) => (o.id === order.id ? order : o)) : [order, ...prev];
+            });
+            setOrdersRefreshKey((k) => k + 1);
+            if (order.status === 'ready' || order.status === 'cancelled') {
+              setInventoryRefreshKey((k) => k + 1);
             }
-            return exists ? prev.map((o) => (o.id === order.id ? order : o)) : [order, ...prev];
-          });
-          setAdminRefreshKey((k) => k + 1);
 
-          if (msg.event === 'order:created') {
-            notifyIncomingOnlineOrder(order);
+            if (msg.event === 'order:created') {
+              notifyIncomingOnlineOrder(order);
+            }
           }
         }
-      }
-    });
+      },
+      (connected) => {
+        setWsConnected(connected);
+        if (connected) {
+          const currentUser = authUserRef.current;
+          if (currentUser && (currentUser.role === 'cook' || currentUser.role === 'admin')) {
+            void refreshKitchenOrders().catch(() => undefined);
+          }
+        }
+      },
+    );
 
     return disconnect;
-  }, [backendOnline, notifyIncomingOnlineOrder, onDefaultWaitChanged, refreshBootstrap, sessionToken]);
+  }, [backendOnline, notifyIncomingOnlineOrder, onDefaultWaitChanged, refreshBootstrap, refreshKitchenOrders, sessionToken]);
 
   const role = authUser?.role || 'guest';
   const waitMinutes: ReadyTimeMinutes = settings?.waitMinutes || 15;
   const isStaffMember = role === 'cook' || role === 'admin';
+
+  useEffect(() => {
+    if (!backendOnline || !isStaffMember || wsConnected) return;
+    const poll = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshKitchenOrders().catch(() => undefined);
+      }
+    };
+    const timer = window.setInterval(poll, 8000);
+    return () => window.clearInterval(timer);
+  }, [backendOnline, isStaffMember, refreshKitchenOrders, wsConnected]);
 
   useEffect(() => {
     if (!isStaffMember) return;
@@ -313,7 +435,7 @@ function AppShell({
       if (!active) return;
       if (ok) {
         setAudioUnlocked(true);
-        if (pendingOrderSoundRef.current) {
+        if (pendingOrderSoundRef.current && audioEnabledRef.current) {
           pendingOrderSoundRef.current = false;
           void playKitchenOrderChime();
         }
@@ -406,8 +528,10 @@ function AppShell({
     const res = await apiClient.createOrder({
       phone: state.phone,
       fulfillment: state.fulfillment,
+      paymentMethod: state.paymentMethod,
       requestedWaitMinutes: state.readyMinutes,
       comment: state.comment,
+      idempotencyKey: state.checkoutIdempotencyKey,
       items,
     });
 
@@ -441,7 +565,7 @@ function AppShell({
       prev.some((o) => o.id === res.order.id) ? prev : [res.order, ...prev],
     );
     notifyIncomingOnlineOrder(res.order);
-    setAdminRefreshKey((k) => k + 1);
+    setOrdersRefreshKey((k) => k + 1);
   };
 
   const outerShellClass = isStaffWorkspace
@@ -487,7 +611,7 @@ function AppShell({
 
         {activeView === 'storefront' ? (
           <>
-            <main className={meta.totalItemsCount > 0 ? 'flex-1 pb-24' : 'flex-1 pb-10'}>
+            <main className="flex-1 pb-6">
               {schedule && !schedule.isAcceptingOnlineOrders ? (
                 <div className="mx-4 mt-3 flex items-start gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/12 px-3.5 py-2.5 text-[12.5px] text-amber-200">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
@@ -506,7 +630,13 @@ function AppShell({
               />
             </main>
 
-            <footer className="border-t border-white/[0.06] px-4 py-4 text-center text-[12px] text-[#9B9184]">
+            <footer
+              className={
+                meta.totalItemsCount > 0
+                  ? 'border-t border-white/[0.06] px-4 pt-4 pb-24 text-center text-[12px] text-[#9B9184]'
+                  : 'border-t border-white/[0.06] px-4 py-4 text-center text-[12px] text-[#9B9184]'
+              }
+            >
               <div>{scheduleDisplay.footerHoursText}</div>
               <div className="mt-1 text-[#B9B0A4]">{SPOT_ADDRESS.short}</div>
               {backendOnline && role === 'guest' ? (
@@ -539,14 +669,18 @@ function AppShell({
             >
               <KitchenView
                 role={role}
-                refreshKey={adminRefreshKey}
+                refreshKey={inventoryRefreshKey + catalogRefreshKey}
                 orders={kitchenOrders}
                 waitMinutes={waitMinutes}
                 menuItems={menuItems}
                 addons={addons}
                 drinks={drinks}
+                wsConnected={wsConnected}
+                incomingFlashActive={incomingFlashActive}
+                audioEnabled={audioEnabled}
                 audioUnlocked={audioUnlocked}
                 flashBannerText={flashBannerText}
+                onToggleAudio={handleToggleAudio}
                 onTestAudio={async () => {
                   const ok = await unlockKitchenAudio();
                   if (ok) setAudioUnlocked(true);
@@ -567,28 +701,30 @@ function AppShell({
                   setKitchenOrders((prev) =>
                     prev.some((o) => o.id === res.order.id) ? prev : [res.order, ...prev],
                   );
-                  setAdminRefreshKey((k) => k + 1);
+                  setOrdersRefreshKey((k) => k + 1);
                 }}
                 onCreateFakeTestOrder={handleFakeTestOrder}
                 onAcceptOrder={async (id) => {
                   const res = await apiClient.acceptOrder(id);
                   setKitchenOrders((prev) => prev.map((o) => (o.id === id ? res.order : o)));
-                  setAdminRefreshKey((k) => k + 1);
+                  setOrdersRefreshKey((k) => k + 1);
                 }}
                 onDelayOrder={async (id) => {
                   const res = await apiClient.delayOrder(id, 15);
                   setKitchenOrders((prev) => prev.map((o) => (o.id === id ? res.order : o)));
-                  setAdminRefreshKey((k) => k + 1);
+                  setOrdersRefreshKey((k) => k + 1);
                 }}
                 onReadyOrder={async (id) => {
                   await apiClient.readyOrder(id);
                   setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
-                  setAdminRefreshKey((k) => k + 1);
+                  setOrdersRefreshKey((k) => k + 1);
+                  setInventoryRefreshKey((k) => k + 1);
                 }}
-                onCancelOrder={async (id) => {
-                  await apiClient.cancelOrder(id);
+                onCancelOrder={async (id, stockAction) => {
+                  await apiClient.cancelOrder(id, stockAction);
                   setKitchenOrders((prev) => prev.filter((o) => o.id !== id));
-                  setAdminRefreshKey((k) => k + 1);
+                  setOrdersRefreshKey((k) => k + 1);
+                  setInventoryRefreshKey((k) => k + 1);
                 }}
               />
             </Suspense>
@@ -603,7 +739,10 @@ function AppShell({
               }
             >
               <AdminView
-                refreshKey={adminRefreshKey}
+                ordersRefreshKey={ordersRefreshKey}
+                inventoryRefreshKey={inventoryRefreshKey}
+                catalogRefreshKey={catalogRefreshKey}
+                isEnvSuperAdmin={Boolean(authUser?.isEnvSuperAdmin)}
                 onCreateFakeTestOrder={handleFakeTestOrder}
                 onCatalogChanged={async () => {
                   await refreshBootstrap();

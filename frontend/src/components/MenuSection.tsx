@@ -21,7 +21,12 @@ export function MenuSection({
 }: MenuSectionProps) {
   const { state } = useCart();
   const availableItems = menuItems.filter((item) => !item.inStopList);
-  const visibleItems = filterShawarmaItems(availableItems, selectedCategory);
+  const filteredAll = filterShawarmaItems(menuItems, selectedCategory);
+  const visibleItems = [
+    ...filteredAll.filter((item) => !item.inStopList),
+    ...filteredAll.filter((item) => item.inStopList),
+  ];
+  const visibleAvailableCount = visibleItems.filter((item) => !item.inStopList).length;
 
   const getCountInCart = (itemId: string) => {
     let sum = 0;
@@ -43,7 +48,7 @@ export function MenuSection({
           Меню
         </h2>
         <span className="text-[12px] font-medium text-[#9B9184] tabular-nums">
-          {visibleItems.length} из {availableItems.length} вкусов
+          {visibleAvailableCount} из {availableItems.length} вкусов
         </span>
       </div>
 

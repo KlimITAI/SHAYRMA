@@ -81,21 +81,35 @@ export function createKitchenRoutes({ db, hub, orderService }) {
       customerName = 'Окно',
       phone = '',
       fulfillment = 'pickup',
+      paymentMethod = 'cash',
       requestedWaitMinutes,
       comment = '',
       items = [],
+      idempotencyKey = null,
     } = req.body || {};
+
+    if (!Array.isArray(items) || items.length === 0 || items.length > 30) {
+      return res.status(400).json({ error: 'Добавьте от 1 до 30 позиций в заказ' });
+    }
+    for (const line of items) {
+      const qty = Number(line?.quantity ?? 1);
+      if (!Number.isFinite(qty) || qty < 1 || qty > 50) {
+        return res.status(400).json({ error: 'Количество позиции должно быть от 1 до 50' });
+      }
+    }
 
     const order = await orderService.placeWindowOrder({
       actorUser: req.authUser,
       customerName,
       phone,
       fulfillment,
+      paymentMethod,
       requestedWaitMinutes,
-      comment,
+      comment: String(comment || '').slice(0, 300),
       items,
+      idempotencyKey: idempotencyKey || req.get('x-idempotency-key') || null,
     });
-    res.status(201).json({ order });
+    return res.status(order.deduplicated ? 200 : 201).json({ order });
   });
 
   router.post('/orders/:id/accept', async (req, res) => {
@@ -110,12 +124,17 @@ export function createKitchenRoutes({ db, hub, orderService }) {
   });
 
   router.post('/orders/:id/ready', async (req, res) => {
-    const result = await orderService.markOrderReady(Number(req.params.id));
+    const result = await orderService.markOrderReady(Number(req.params.id), {
+      paymentMethod: req.body?.paymentMethod || null,
+    });
     res.json(result);
   });
 
   router.post('/orders/:id/cancel', async (req, res) => {
-    const order = await orderService.cancelOrder(Number(req.params.id));
+    const order = await orderService.cancelOrder(Number(req.params.id), {
+      stockAction: req.body?.stockAction || null,
+      actorUserId: req.authUser.id,
+    });
     res.json({ order });
   });
 

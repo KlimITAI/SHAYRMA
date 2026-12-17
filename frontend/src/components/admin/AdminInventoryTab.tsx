@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronUp, MinusCircle, PackagePlus, Sunrise } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, MinusCircle, PackagePlus, Sunrise } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import type { EveningReport, IngredientStock } from '../../types/menu';
 import {
@@ -14,9 +14,11 @@ const WRITE_OFF_REASONS = ['Брак', 'Порча', 'Персонал'];
 export function AdminInventoryTab({
   refreshKey,
   onCatalogChanged,
+  onDirtyChange,
 }: {
   refreshKey: number;
   onCatalogChanged?: () => Promise<void>;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [report, setReport] = useState<EveningReport | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -28,12 +30,16 @@ export function AdminInventoryTab({
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [closingPrevDate, setClosingPrevDate] = useState<string | null>(null);
 
   const [isShiftOpenExpanded, setIsShiftOpenExpanded] = useState(false);
+  const [shiftOpenDirty, setShiftOpenDirty] = useState(false);
   const [shiftOpenDraft, setShiftOpenDraft] = useState<
     Record<string, { amount: string; unit: 'g' | 'kg' | 'pcs' }>
   >({});
   const [thresholdDraft, setThresholdDraft] = useState<Record<string, string>>({});
+  const [costDraft, setCostDraft] = useState<Record<string, string>>({});
+  const [ingSaveState, setIngSaveState] = useState<Record<string, 'saving' | 'saved' | 'error' | 'dirty'>>({});
 
   const hydrateDrafts = (ingredients: readonly IngredientStock[]) => {
     setShiftOpenDraft((prev) => {
@@ -57,7 +63,35 @@ export function AdminInventoryTab({
       }
       return next;
     });
+    setCostDraft((prev) => {
+      const next = { ...prev };
+      for (const ing of ingredients) {
+        if (next[ing.id] === undefined) {
+          next[ing.id] = String(ing.costPriceRubPerKg ?? 0);
+        }
+      }
+      return next;
+    });
   };
+
+  const hasDirty =
+    shiftOpenDirty ||
+    Boolean(amount.trim()) ||
+    Object.values(ingSaveState).some((s) => s === 'saving' || s === 'dirty');
+
+  useEffect(() => {
+    onDirtyChange?.(hasDirty);
+  }, [hasDirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (!hasDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasDirty]);
 
   const loadReport = useCallback(async () => {
     setLoadError(null);
@@ -145,6 +179,7 @@ export function AdminInventoryTab({
         };
       });
       await apiClient.batchOpenShift(entries);
+      setShiftOpenDirty(false);
       setIsShiftOpenExpanded(false);
       setFeedback('Стартовые остатки на открытие смены сохранены по всем позициям');
       await loadReport();
@@ -152,6 +187,55 @@ export function AdminInventoryTab({
       setFeedback(err instanceof Error ? err.message : 'Не удалось открыть смену');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleClosePreviousShift = async (shiftDate: string) => {
+    setClosingPrevDate(shiftDate);
+    setFeedback(null);
+    try {
+      await apiClient.closeShift({ closeDate: shiftDate, force: true });
+      setFeedback(`Прошлая смена ${shiftDate} закрыта`);
+      await loadReport();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Не удалось закрыть прошлую смену');
+    } finally {
+      setClosingPrevDate(null);
+    }
+  };
+
+  const persistIngredientSettings = async (ing: IngredientStock, nextWarn?: number, nextCost?: number) => {
+    const warn =
+      nextWarn !== undefined
+        ? nextWarn
+        : Math.max(0, Math.round(Number(thresholdDraft[ing.id] ?? ing.warningGrams)));
+    const cost =
+      nextCost !== undefined
+        ? nextCost
+        : Math.max(0, Math.round(Number(costDraft[ing.id] ?? ing.costPriceRubPerKg ?? 0)));
+
+    if (!Number.isFinite(warn) || !Number.isFinite(cost)) {
+      setIngSaveState((prev) => ({ ...prev, [ing.id]: 'error' }));
+      return;
+    }
+    if (warn === ing.warningGrams && cost === (ing.costPriceRubPerKg ?? 0)) {
+      setIngSaveState((prev) => {
+        const next = { ...prev };
+        delete next[ing.id];
+        return next;
+      });
+      return;
+    }
+    setIngSaveState((prev) => ({ ...prev, [ing.id]: 'saving' }));
+    try {
+      await apiClient.updateIngredientThreshold(ing.id, {
+        warningGrams: warn,
+        costPriceRubPerKg: cost,
+      });
+      setIngSaveState((prev) => ({ ...prev, [ing.id]: 'saved' }));
+      await loadReport();
+    } catch {
+      setIngSaveState((prev) => ({ ...prev, [ing.id]: 'error' }));
     }
   };
 
@@ -180,6 +264,30 @@ export function AdminInventoryTab({
 
   return (
     <div className="space-y-4">
+      {(report.shiftStatus?.unclosedPreviousShifts.length || 0) > 0 ? (
+        <section className="rounded-2xl border border-[#E5A93C]/50 bg-[#E5A93C]/12 p-3.5 space-y-2">
+          <div className="flex items-center gap-2 text-[13px] font-bold text-[#F7F2EA]">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#E5A93C]" aria-hidden="true" />
+            <span>
+              Есть незакрытые прошлые смены ({report.shiftStatus!.unclosedPreviousShifts.map((s) => s.shiftDate).join(', ')})
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {report.shiftStatus!.unclosedPreviousShifts.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                disabled={closingPrevDate === s.shiftDate}
+                onClick={() => void handleClosePreviousShift(s.shiftDate)}
+                className="min-h-[34px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[12px] font-extrabold text-[#121110] hover:bg-[#f0b74d] disabled:opacity-50"
+              >
+                {closingPrevDate === s.shiftDate ? 'Закрываем...' : `Закрыть смену ${s.shiftDate}`}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {/* Shift opening + Cook permission bar */}
       <section className="rounded-2xl bg-[#1C1A18] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -235,12 +343,13 @@ export function AdminInventoryTab({
                         type="text"
                         inputMode="decimal"
                         value={draft.amount}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          setShiftOpenDirty(true);
                           setShiftOpenDraft((prev) => ({
                             ...prev,
                             [ing.id]: { ...draft, amount: e.target.value },
-                          }))
-                        }
+                          }));
+                        }}
                         aria-label={`Стартовый остаток ${ing.name}`}
                         className="w-20 rounded-lg bg-[#1C1A18] px-2 py-1.5 text-right text-[13px] font-bold text-white tabular-nums"
                       />
@@ -255,6 +364,7 @@ export function AdminInventoryTab({
                               : draft.unit === 'kg'
                                 ? 'g'
                                 : 'kg';
+                          setShiftOpenDirty(true);
                           setShiftOpenDraft((prev) => ({
                             ...prev,
                             [ing.id]: { ...draft, unit: nextUnit },
@@ -440,30 +550,57 @@ export function AdminInventoryTab({
                   <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
                 </div>
 
-                <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#9B9184]">
-                  <span>
-                    Мин. порог (г):
-                  </span>
-                  <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#9B9184]">
+                  <div className="flex items-center gap-2">
+                    <span>Порог (г):</span>
                     <input
                       type="number"
                       min={0}
                       value={thresholdDraft[ing.id] ?? String(ing.warningGrams)}
-                      onChange={(e) =>
-                        setThresholdDraft((prev) => ({ ...prev, [ing.id]: e.target.value }))
-                      }
-                      onBlur={async (e) => {
+                      onChange={(e) => {
+                        setThresholdDraft((prev) => ({ ...prev, [ing.id]: e.target.value }));
+                        setIngSaveState((prev) => ({ ...prev, [ing.id]: 'dirty' }));
+                      }}
+                      onBlur={(e) => {
                         const val = Math.max(0, Math.round(Number(e.target.value)));
-                        if (Number.isFinite(val) && val !== ing.warningGrams) {
-                          await apiClient.updateIngredientThreshold(ing.id, { warningGrams: val });
-                          await loadReport();
-                        }
+                        void persistIngredientSettings(ing, val, undefined);
                       }}
                       aria-label={`Порог ${ing.name}`}
-                      className="w-20 rounded-lg bg-[#1C1A18] px-2 py-1 text-right text-[12px] font-bold text-[#E5DDD2] tabular-nums"
+                      className="w-18 rounded-lg bg-[#1C1A18] px-2 py-1 text-right text-[12px] font-bold text-[#E5DDD2] tabular-nums"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span>₽/кг:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={costDraft[ing.id] ?? String(ing.costPriceRubPerKg ?? 0)}
+                      onChange={(e) => {
+                        setCostDraft((prev) => ({ ...prev, [ing.id]: e.target.value }));
+                        setIngSaveState((prev) => ({ ...prev, [ing.id]: 'dirty' }));
+                      }}
+                      onBlur={(e) => {
+                        const val = Math.max(0, Math.round(Number(e.target.value)));
+                        void persistIngredientSettings(ing, undefined, val);
+                      }}
+                      aria-label={`Закупка ₽/кг ${ing.name}`}
+                      className="w-16 rounded-lg bg-[#1C1A18] px-2 py-1 text-right text-[12px] font-bold text-[#E5A93C] tabular-nums"
                     />
                   </div>
                 </div>
+                {ingSaveState[ing.id] ? (
+                  <div className="text-right text-[10.5px] font-semibold">
+                    {ingSaveState[ing.id] === 'saving' ? (
+                      <span className="text-[#E5A93C]">Сохраняем...</span>
+                    ) : ingSaveState[ing.id] === 'saved' ? (
+                      <span className="text-emerald-400">Сохранено</span>
+                    ) : ingSaveState[ing.id] === 'error' ? (
+                      <span className="text-[#FF7A80]">Не сохранено — проверьте сеть</span>
+                    ) : (
+                      <span className="text-[#9B9184]">Есть несохранённые изменения</span>
+                    )}
+                  </div>
+                ) : null}
               </div>
             );
           })}

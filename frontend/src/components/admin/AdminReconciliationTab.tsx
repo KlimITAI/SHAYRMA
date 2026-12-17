@@ -1,24 +1,77 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, ClipboardCheck, Copy, Send } from 'lucide-react';
-import { apiClient } from '../../services/apiClient';
-import type { EveningReport } from '../../types/menu';
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  ClipboardCheck,
+  Copy,
+  Download,
+  Lock,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+} from 'lucide-react';
+import { apiClient, HttpStatusError } from '../../services/apiClient';
+import type { BlackBoxStatusResponse, EveningReport, ShiftStatusResponse } from '../../types/menu';
 import { formatPriceRub } from '../../utils/menuLogic';
 import { formatGramsCompact, formatStockQuantity, gramsToInputValue } from '../../utils/stockFormat';
 
-export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
+export function AdminReconciliationTab({
+  refreshKey,
+  isEnvSuperAdmin = false,
+  onDirtyChange,
+}: {
+  refreshKey: number;
+  isEnvSuperAdmin?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const [report, setReport] = useState<EveningReport | null>(null);
+  const [blackBox, setBlackBox] = useState<BlackBoxStatusResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actualInputs, setActualInputs] = useState<Record<string, { value: string; unit: 'g' | 'kg' | 'pcs' }>>({});
+  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [sendingTg, setSendingTg] = useState(false);
+  const [closingShift, setClosingShift] = useState(false);
+  const [unfinishedWarning, setUnfinishedWarning] = useState<ShiftStatusResponse['unfinishedOrders'] | null>(null);
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [bbBusy, setBbBusy] = useState(false);
+  const [bbMessage, setBbMessage] = useState<string | null>(null);
+  const [restoreTargetFile, setRestoreTargetFile] = useState('');
+  const [restorePreview, setRestorePreview] = useState<{
+    fileName: string;
+    capturedAtLocal?: string;
+    preview: Array<{ id: string; name: string; beforeGrams: number; afterGrams: number; deltaGrams: number }>;
+  } | null>(null);
+  const [restoreConfirmWord, setRestoreConfirmWord] = useState('');
+  const [cleanStartOpen, setCleanStartOpen] = useState(false);
+  const [cleanStartWord, setCleanStartWord] = useState('');
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
 
   const loadReport = useCallback(async () => {
     setLoadError(null);
     try {
-      const data = await apiClient.getEveningReport();
+      const [data, bb] = await Promise.all([
+        apiClient.getEveningReport(),
+        apiClient.getBlackBoxStatus().catch(() => null),
+      ]);
       setReport(data);
+      if (bb) setBlackBox(bb);
       setActualInputs((prev) => {
         const next = { ...prev };
         for (const ing of data.ingredients) {
@@ -59,11 +112,47 @@ export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
       });
       const updated = await apiClient.reconcileClosingStock(payload);
       setReport(updated);
+      setDirty(false);
       setFeedback('Сверка остатков сохранена');
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Ошибка сохранения сверки');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCloseShift = async (force = false) => {
+    if (!report) return;
+    setClosingShift(true);
+    setFeedback(null);
+    setUnfinishedWarning(null);
+    try {
+      const res = await apiClient.closeShift({ closeDate: report.shiftDate, force });
+      setFeedback(`Смена ${res.shiftDate || report.shiftDate} закрыта`);
+      await loadReport();
+    } catch (err) {
+      if (err instanceof HttpStatusError && err.status === 409) {
+        const orders = (err.data?.unfinishedOrders as ShiftStatusResponse['unfinishedOrders']) || [];
+        setUnfinishedWarning(orders);
+        setFeedback(err.message);
+      } else {
+        setFeedback(err instanceof Error ? err.message : 'Не удалось закрыть смену');
+      }
+    } finally {
+      setClosingShift(false);
+    }
+  };
+
+  const runBlackBoxAction = async (fn: () => Promise<void>) => {
+    setBbBusy(true);
+    setBbMessage(null);
+    try {
+      await fn();
+      await loadReport();
+    } catch (err) {
+      setBbMessage(err instanceof Error ? err.message : 'Ошибка операции Black Box / Бэкап');
+    } finally {
+      setBbBusy(false);
     }
   };
 
@@ -148,28 +237,94 @@ export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
         </div>
       </div>
 
-      {/* Report Export Buttons */}
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-[#1C1A18] p-3.5">
-        <button
-          type="button"
-          onClick={() => void handleCopyReport()}
-          className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3.5 text-[12.5px] font-bold text-[#F7F2EA] hover:bg-[#322E2A]"
-        >
-          {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4 text-[#E5A93C]" />}
-          <span>{copied ? 'Отчёт скопирован' : 'Скопировать отчёт'}</span>
-        </button>
+      {/* Payment breakdown + Cancellations */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="rounded-2xl bg-[#1C1A18] p-3.5">
+          <div className="text-[11.5px] font-semibold text-[#9B9184]">Оплата: Наличные</div>
+          <div className="font-display mt-1 text-[17px] font-extrabold text-emerald-300 tabular-nums">
+            {formatPriceRub(report.revenue.byPayment?.cash || 0)}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-[#1C1A18] p-3.5">
+          <div className="text-[11.5px] font-semibold text-[#9B9184]">Перевод · Карта</div>
+          <div className="font-display mt-1 text-[16px] font-extrabold text-[#F7F2EA] tabular-nums">
+            {formatPriceRub(report.revenue.byPayment?.transfer || 0)} / {formatPriceRub(report.revenue.byPayment?.card || 0)}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-[#1C1A18] p-3.5">
+          <div className="text-[11.5px] font-semibold text-[#9B9184]">Отменено заказов</div>
+          <div className="font-display mt-1 text-[17px] font-extrabold text-[#FF7A80] tabular-nums">
+            {report.revenue.cancelledCount || 0} · {formatPriceRub(report.revenue.cancelledAmountRub || 0)}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-[#1C1A18] p-3.5">
+          <div className="text-[11.5px] font-semibold text-[#9B9184]">Статус смены</div>
+          <div className="font-display mt-1 text-[16px] font-extrabold text-[#E5A93C]">
+            {report.shiftStatus?.activeShift
+              ? `Открыта (${report.shiftStatus.activeShift.shiftDate})`
+              : `Закрыта (${report.shiftDate})`}
+          </div>
+        </div>
+      </div>
 
-        <button
-          type="button"
-          disabled={sendingTg}
-          onClick={() => void handleSendTelegram()}
-          className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-4 text-[12.5px] font-bold text-white hover:bg-[#DA2B35] disabled:opacity-50"
-        >
-          <Send className="h-4 w-4" aria-hidden="true" />
-          <span>{sendingTg ? 'Отправляем...' : 'Отправить отчёт в Telegram'}</span>
-        </button>
+      {/* Report Export & Shift Close Buttons */}
+      <div className="rounded-2xl bg-[#1C1A18] p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCopyReport()}
+            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3.5 text-[12.5px] font-bold text-[#F7F2EA] hover:bg-[#322E2A]"
+          >
+            {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4 text-[#E5A93C]" />}
+            <span>{copied ? 'Отчёт скопирован' : 'Скопировать отчёт'}</span>
+          </button>
 
-        {feedback ? <span className="text-[12.5px] font-semibold text-[#E5A93C]">{feedback}</span> : null}
+          <button
+            type="button"
+            disabled={sendingTg}
+            onClick={() => void handleSendTelegram()}
+            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-4 text-[12.5px] font-bold text-white hover:bg-[#DA2B35] disabled:opacity-50"
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+            <span>{sendingTg ? 'Отправляем...' : 'Отправить отчёт в Telegram'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={closingShift || !report.shiftStatus?.activeShift}
+            onClick={() => void handleCloseShift(false)}
+            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3.5 text-[12.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-45"
+          >
+            <Lock className="h-4 w-4" aria-hidden="true" />
+            <span>{closingShift ? 'Закрываем...' : 'Закрыть смену'}</span>
+          </button>
+
+          {feedback ? <span className="text-[12.5px] font-semibold text-[#E5A93C]">{feedback}</span> : null}
+        </div>
+
+        {unfinishedWarning && unfinishedWarning.length > 0 ? (
+          <div className="rounded-xl border border-amber-400/50 bg-amber-500/12 p-3 space-y-2 text-[12.5px]">
+            <div className="font-bold text-amber-200">
+              Есть незавершённые заказы: {unfinishedWarning.map((o) => `#${o.orderNumber} (${o.status})`).join(', ')}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCloseShift(true)}
+                className="cursor-pointer rounded-lg bg-[#C8232C] px-3 py-1.5 text-[12px] font-bold text-white"
+              >
+                Всё равно закрыть смену
+              </button>
+              <button
+                type="button"
+                onClick={() => setUnfinishedWarning(null)}
+                className="cursor-pointer rounded-lg bg-[#262320] px-3 py-1.5 text-[12px] font-semibold text-[#E5DDD2]"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {/* Sold items breakdown */}
@@ -235,7 +390,8 @@ export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
               <th className="px-2 py-2 font-semibold">− Списания</th>
               <th className="px-2 py-2 font-semibold">Расчётный</th>
               <th className="px-2 py-2 font-semibold">Факт (ввод)</th>
-              <th className="pl-2 py-2 font-semibold">Расхождение</th>
+              <th className="px-2 py-2 font-semibold">Расхождение</th>
+              <th className="pl-2 py-2 font-semibold">Сумма (₽)</th>
             </tr>
           </thead>
           <tbody>
@@ -257,6 +413,10 @@ export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
                 liveActualGrams !== null
                   ? liveActualGrams - ing.expectedGrams
                   : ing.discrepancyGrams;
+              const liveCostRub =
+                diff !== null && (ing.costPriceRubPerKg || 0) > 0
+                  ? Math.round((diff / 1000) * (ing.costPriceRubPerKg || 0))
+                  : ing.discrepancyCostRub ?? null;
 
               return (
                 <tr key={ing.id} className="border-b border-white/[0.04] last:border-0">
@@ -274,12 +434,13 @@ export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
                         type="text"
                         inputMode="decimal"
                         value={entry.value}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          setDirty(true);
                           setActualInputs((prev) => ({
                             ...prev,
                             [ing.id]: { ...entry, value: e.target.value },
-                          }))
-                        }
+                          }));
+                        }}
                         placeholder="—"
                         aria-label={`Фактический остаток ${ing.name}`}
                         className="w-16 rounded-lg bg-[#141210] px-2 py-1 text-right text-[12px] font-bold text-white"
@@ -295,6 +456,7 @@ export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
                               : entry.unit === 'g'
                                 ? 'kg'
                                 : 'g';
+                          setDirty(true);
                           setActualInputs((prev) => ({
                             ...prev,
                             [ing.id]: { ...entry, unit: nextU },
@@ -306,7 +468,7 @@ export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
                       </button>
                     </div>
                   </td>
-                  <td className="pl-2 py-2 font-extrabold">
+                  <td className="px-2 py-2 font-extrabold">
                     {diff === null ? (
                       <span className="text-[#70675D]">—</span>
                     ) : diff === 0 ? (
@@ -317,11 +479,292 @@ export function AdminReconciliationTab({ refreshKey }: { refreshKey: number }) {
                       <span className="text-[#FF7A80]">−{Math.abs(diff)} г</span>
                     )}
                   </td>
+                  <td className="pl-2 py-2 font-bold">
+                    {liveCostRub === null ? (
+                      <span className="text-[#70675D]">—</span>
+                    ) : (
+                      <span className={liveCostRub < 0 ? 'text-[#FF7A80]' : 'text-[#E5DDD2]'}>
+                        {liveCostRub > 0 ? `+${liveCostRub}` : liveCostRub} ₽
+                      </span>
+                    )}
+                  </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
+      </section>
+
+      {/* Black Box & Database Backups */}
+      <section className="rounded-2xl border border-white/[0.06] bg-[#1C1A18] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Archive className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
+            <h2 className="font-display text-[15px] font-extrabold text-[#F7F2EA]">
+              Чёрный ящик склада и Бэкапы БД
+            </h2>
+          </div>
+          {blackBox?.lastSnapshotAt ? (
+            <span className="text-[11.5px] text-[#9B9184] tabular-nums">
+              Снимок: {blackBox.lastSnapshotAt} · Снимков: {blackBox.snapshotCount ?? blackBox.snapshots.length} · Записей журнала: {blackBox.journal.length}
+            </span>
+          ) : null}
+        </div>
+
+        {blackBox?.latestProtectedFromZeroOverwrite ? (
+          <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/12 px-3 py-2 text-[12px] font-bold text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Сработала защита от тихого обнуления склада при старте: последний непустой снимок сохранён отдельно.
+            </span>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={bbBusy}
+            onClick={() =>
+              void runBlackBoxAction(async () => {
+                const res = await apiClient.createManualSnapshot();
+                setBbMessage(`Снимок сохранён: ${res.fileName}`);
+              })
+            }
+            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-bold text-[#F7F2EA] hover:bg-[#322E2A] disabled:opacity-50"
+          >
+            <Archive className="h-3.5 w-3.5 text-[#E5A93C]" aria-hidden="true" />
+            <span>Сделать снимок сейчас</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={bbBusy}
+            onClick={() =>
+              void runBlackBoxAction(async () => {
+                await apiClient.downloadAuthorizedFile('/api/admin/blackbox/download/latest', 'lyubo-stock-latest.json');
+              })
+            }
+            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-[#E5DDD2] hover:bg-[#322E2A]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Скачать снимок JSON</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={bbBusy}
+            onClick={() =>
+              void runBlackBoxAction(async () => {
+                await apiClient.downloadAuthorizedFile('/api/admin/blackbox/download/journal', 'lyubo-stock-journal.jsonl');
+              })
+            }
+            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-[#E5DDD2] hover:bg-[#322E2A]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Скачать журнал (.jsonl)</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={bbBusy}
+            onClick={() =>
+              void runBlackBoxAction(async () => {
+                const res = await apiClient.sendBlackBoxToTelegram();
+                setBbMessage(`Black Box отправлен в Telegram (${res.sentCount})`);
+              })
+            }
+            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-sky-300 hover:bg-[#322E2A]"
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Black Box в Telegram</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={bbBusy}
+            onClick={() =>
+              void runBlackBoxAction(async () => {
+                const res = await apiClient.createBackup();
+                setBbMessage(`Создан бэкап БД: ${res.fileName}`);
+              })
+            }
+            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600/20 px-3 text-[12px] font-bold text-emerald-300 hover:bg-emerald-600/30"
+          >
+            <span>Создать бэкап БД</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={bbBusy}
+            onClick={() =>
+              void runBlackBoxAction(async () => {
+                const file = blackBox?.backups[0]?.fileName || 'lyubo-backup.db';
+                await apiClient.downloadAuthorizedFile('/api/admin/backups/download/latest', file);
+              })
+            }
+            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-[#E5DDD2] hover:bg-[#322E2A]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Скачать свежий бэкап</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={bbBusy}
+            onClick={() =>
+              void runBlackBoxAction(async () => {
+                const res = await apiClient.sendBackupToTelegram();
+                setBbMessage(`Бэкап ${res.fileName} отправлен в Telegram (${res.sentCount})`);
+              })
+            }
+            className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-semibold text-sky-300 hover:bg-[#322E2A]"
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Бэкап в Telegram</span>
+          </button>
+        </div>
+
+        {bbMessage ? <p className="text-[12.5px] font-semibold text-[#E5A93C]">{bbMessage}</p> : null}
+
+        {isEnvSuperAdmin ? (
+          <div className="mt-3 space-y-3 border-t border-white/[0.06] pt-3">
+            <div className="flex items-center gap-1.5 text-[12px] font-extrabold text-[#FF7A80]">
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+              <span>Операции восстановления (только супер-администратор)</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={restoreTargetFile}
+                onChange={(e) => {
+                  setRestoreTargetFile(e.target.value);
+                  setRestorePreview(null);
+                  setRestoreConfirmWord('');
+                }}
+                aria-label="Выбор снимка для восстановления"
+                className="min-h-[38px] rounded-xl bg-[#141210] px-3 text-[12px] text-white"
+              >
+                <option value="">latest.json (последний непустой снимок)</option>
+                {(blackBox?.snapshots || []).map((s) => (
+                  <option key={s.fileName} value={s.fileName}>
+                    {s.fileName}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={bbBusy}
+                onClick={() =>
+                  void runBlackBoxAction(async () => {
+                    const preview = await apiClient.restoreBlackBoxSnapshot({
+                      fileName: restoreTargetFile || undefined,
+                      dryRun: true,
+                    });
+                    setRestorePreview({
+                      fileName: preview.fileName,
+                      capturedAtLocal: preview.capturedAtLocal,
+                      preview: preview.preview || [],
+                    });
+                  })
+                }
+                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#E5A93C] px-3 text-[12px] font-extrabold text-[#121110]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Предпросмотр отката (dry-run)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCleanStartOpen((v) => !v);
+                  setCleanStartWord('');
+                }}
+                className="min-h-[38px] cursor-pointer rounded-xl bg-[#C8232C]/25 px-3 text-[12px] font-bold text-[#FF7A80]"
+              >
+                Чистый старт перед сдачей
+              </button>
+            </div>
+
+            {restorePreview ? (
+              <div className="rounded-xl border border-[#E5A93C]/40 bg-[#141210] p-3 space-y-2 text-[12px]">
+                <div className="font-bold text-[#F7F2EA]">
+                  Снимок {restorePreview.fileName} ({restorePreview.capturedAtLocal}):
+                </div>
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 max-h-40 overflow-y-auto tabular-nums">
+                  {restorePreview.preview.map((row) => (
+                    <div key={row.id} className="flex justify-between gap-2 text-[#CFC6B9]">
+                      <span className="truncate">{row.name}</span>
+                      <span>
+                        {row.beforeGrams} г → <strong className="text-[#E5A93C]">{row.afterGrams} г</strong>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={restoreConfirmWord}
+                    onChange={(e) => setRestoreConfirmWord(e.target.value)}
+                    placeholder="Введите RESTORE"
+                    className="min-h-[34px] rounded-lg bg-[#1C1A18] px-2.5 text-[12px] font-bold text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={bbBusy || restoreConfirmWord.trim() !== 'RESTORE'}
+                    onClick={() =>
+                      void runBlackBoxAction(async () => {
+                        await apiClient.restoreBlackBoxSnapshot({
+                          fileName: restoreTargetFile || undefined,
+                          dryRun: false,
+                          confirm: 'RESTORE',
+                        });
+                        setRestorePreview(null);
+                        setRestoreConfirmWord('');
+                        setBbMessage('Склад успешно восстановлен из снимка');
+                      })
+                    }
+                    className="min-h-[34px] cursor-pointer rounded-lg bg-[#C8232C] px-3 text-[12px] font-bold text-white disabled:opacity-40"
+                  >
+                    Применить откат
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {cleanStartOpen ? (
+              <div className="rounded-xl border border-[#C8232C]/60 bg-[#C8232C]/12 p-3 space-y-2 text-[12px]">
+                <div className="font-bold text-[#FFB2B6]">
+                  Очистка тестовых заказов, журналов и смен (склад, меню и персонал сохранятся, бэкап создастся автоматически). Введите CLEAN_START для подтверждения:
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={cleanStartWord}
+                    onChange={(e) => setCleanStartWord(e.target.value)}
+                    placeholder="CLEAN_START"
+                    className="min-h-[34px] rounded-lg bg-[#141210] px-2.5 text-[12px] font-bold text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={bbBusy || cleanStartWord.trim() !== 'CLEAN_START'}
+                    onClick={() =>
+                      void runBlackBoxAction(async () => {
+                        const res = await apiClient.runCleanStart();
+                        setCleanStartOpen(false);
+                        setCleanStartWord('');
+                        setBbMessage(`Чистый старт выполнен (бэкап: ${res.backupFileName || 'создан'})`);
+                      })
+                    }
+                    className="min-h-[34px] cursor-pointer rounded-lg bg-[#C8232C] px-3 text-[12px] font-bold text-white disabled:opacity-40"
+                  >
+                    Выполнить чистый старт
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </section>
     </div>
   );

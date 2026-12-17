@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -8,11 +8,15 @@ import {
   Clock,
   FlaskConical,
   Plus,
+  Smartphone,
   Timer,
   Volume2,
+  VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { READY_TIME_OPTIONS } from '../data/menu';
+import { useWakeLock } from '../hooks/useWakeLock';
 import { apiClient } from '../services/apiClient';
 import type {
   AddonItem,
@@ -22,6 +26,7 @@ import type {
   KitchenRecipesResponse,
   KitchenStockSummary,
   OrderSource,
+  PaymentMethod,
   ReadyTimeMinutes,
   ShawarmaItem,
   UserRole,
@@ -41,8 +46,12 @@ interface KitchenViewProps {
   menuItems: readonly ShawarmaItem[];
   addons: readonly AddonItem[];
   drinks: readonly DrinkItem[];
+  wsConnected?: boolean;
+  incomingFlashActive?: boolean;
+  audioEnabled: boolean;
   audioUnlocked: boolean;
   flashBannerText: string | null;
+  onToggleAudio: () => void;
   onTestAudio: () => Promise<void>;
   onChangeWaitTime: (minutes: ReadyTimeMinutes) => Promise<void>;
   onToggleStopList: (kind: 'menu' | 'addon' | 'drink', id: string, inStopList: boolean) => Promise<void>;
@@ -51,7 +60,7 @@ interface KitchenViewProps {
   onAcceptOrder: (id: number) => Promise<void>;
   onDelayOrder: (id: number) => Promise<void>;
   onReadyOrder: (id: number) => Promise<void>;
-  onCancelOrder: (id: number) => Promise<void>;
+  onCancelOrder: (id: number, stockAction?: 'return' | 'writeoff') => Promise<void>;
 }
 
 const SOURCE_BADGES: Record<OrderSource, { label: string; className: string }> = {
@@ -59,6 +68,12 @@ const SOURCE_BADGES: Record<OrderSource, { label: string; className: string }> =
   max: { label: 'MAX', className: 'bg-violet-500/20 text-violet-300' },
   web: { label: 'Сайт', className: 'bg-emerald-500/20 text-emerald-300' },
   window: { label: 'Окно', className: 'bg-[#E5A93C]/20 text-[#E5A93C]' },
+};
+
+const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  cash: 'Наличные',
+  transfer: 'Перевод',
+  card: 'Карта',
 };
 
 function formatElapsedTimer(createdAtIso: string, nowMs: number): string {
@@ -76,6 +91,252 @@ function formatArrivalClock(createdAtIso: string): string {
   }
 }
 
+interface KitchenOrderCardProps {
+  order: BackendOrder;
+  nowMs: number;
+  busy: boolean;
+  isConfirmingCancel: boolean;
+  onSelectRecipe: (line: BackendOrderLine) => void;
+  onAccept: (id: number) => void;
+  onDelay: (id: number) => void;
+  onReady: (id: number) => void;
+  onRequestCancel: (id: number) => void;
+  onAbortCancel: () => void;
+  onConfirmCancel: (id: number, stockAction?: 'return' | 'writeoff') => void;
+}
+
+const KitchenOrderCard = memo(function KitchenOrderCard({
+  order,
+  nowMs,
+  busy,
+  isConfirmingCancel,
+  onSelectRecipe,
+  onAccept,
+  onDelay,
+  onReady,
+  onRequestCancel,
+  onAbortCancel,
+  onConfirmCancel,
+}: KitchenOrderCardProps) {
+  const sourceBadge = SOURCE_BADGES[order.source];
+  const totalWait = order.requestedWaitMinutes + (order.extraDelayMinutes || 0);
+  const paymentLabel = order.paymentMethod ? PAYMENT_LABELS[order.paymentMethod] : null;
+
+  return (
+    <article
+      className={
+        order.status === 'pending'
+          ? 'flex flex-col justify-between rounded-2xl border-2 border-[#E5A93C] bg-[#1C1A18] p-4 shadow-lg'
+          : 'flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#1C1A18] p-4'
+      }
+    >
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-display text-[22px] font-black text-white tabular-nums">
+              #{order.orderNumber}
+            </span>
+            <span className={`rounded-lg px-2 py-0.5 text-[11.5px] font-extrabold ${sourceBadge.className}`}>
+              {sourceBadge.label}
+            </span>
+            <span
+              className={
+                order.status === 'pending'
+                  ? 'rounded-lg bg-[#E5A93C]/20 px-2 py-0.5 text-[11.5px] font-bold text-[#E5A93C]'
+                  : 'rounded-lg bg-sky-500/20 px-2 py-0.5 text-[11.5px] font-bold text-sky-300'
+              }
+            >
+              {order.status === 'pending' ? 'Новый' : 'Готовится'}
+            </span>
+            {paymentLabel ? (
+              <span className="rounded-lg bg-white/[0.06] px-2 py-0.5 text-[11px] font-semibold text-[#E5DDD2]">
+                {paymentLabel}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2 text-[13px] font-bold tabular-nums">
+            <span className="text-[#9B9184]">{formatArrivalClock(order.createdAt)}</span>
+            <span className="inline-flex items-center gap-1 rounded-lg bg-[#141210] px-2 py-1 text-[#E5A93C]">
+              <Timer className="h-3.5 w-3.5" aria-hidden="true" />
+              {formatElapsedTimer(order.createdAt, nowMs)}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <span className="font-semibold text-[#F7F2EA]">
+            {order.fulfillment === 'pickup' ? 'Самовывоз' : 'Поесть в зале'}
+            {order.customerName ? ` · ${order.customerName}` : ''}
+          </span>
+          <span className="font-bold text-[#E5A93C] tabular-nums">
+            Готовность: ~{totalWait} мин
+            {order.extraDelayMinutes > 0 ? ` (+${order.extraDelayMinutes} мин)` : ''}
+          </span>
+        </div>
+
+        <ul className="mt-3 space-y-2.5">
+          {order.items.map((line, idx) => (
+            <li key={idx} className="rounded-xl bg-[#141210] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-display text-[16px] font-extrabold text-white">
+                  {line.name} ×{line.quantity}
+                </span>
+                <div className="flex items-center gap-2">
+                  {line.kind === 'shawarma' ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectRecipe(line)}
+                      className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 rounded-lg bg-[#262320] px-2 py-1 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A]"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Техкарта</span>
+                    </button>
+                  ) : null}
+                  <span className="text-[13px] font-bold text-[#9B9184] tabular-nums">
+                    {formatPriceRub(line.lineTotalRub)}
+                  </span>
+                </div>
+              </div>
+
+              {(line.removedIngredients.length > 0 || line.addons.length > 0) ? (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {line.removedIngredients.map((rem) => (
+                    <span
+                      key={rem}
+                      className="rounded-md bg-[#C8232C] px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-white"
+                    >
+                      {rem}
+                    </span>
+                  ))}
+                  {line.addons.map((addon) => (
+                    <span
+                      key={addon.id}
+                      className={
+                        addon.id === 'double-meat' || addon.id === 'cheese'
+                          ? 'rounded-md bg-[#E5A93C] px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-[#121110]'
+                          : 'rounded-md bg-emerald-500/25 px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-emerald-300 ring-1 ring-emerald-400/40'
+                      }
+                    >
+                      + {addon.name}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+
+        {order.comment ? (
+          <div className="mt-2.5 rounded-xl border border-[#E5A93C]/35 bg-[#E5A93C]/10 px-3 py-2 text-[13px] font-semibold text-[#F7F2EA]">
+            Комментарий: {order.comment}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="mt-4 space-y-2 border-t border-white/[0.06] pt-3">
+        <div className="flex flex-wrap gap-2">
+          {order.status === 'pending' ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onAccept(order.id)}
+              className="min-h-[44px] flex-1 cursor-pointer rounded-xl bg-sky-600 px-3 text-[13.5px] font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              Принять
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onDelay(order.id)}
+            className="min-h-[44px] flex-1 cursor-pointer rounded-xl bg-[#262320] px-3 text-[13px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
+          >
+            Очередь (+15 мин)
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onReady(order.id)}
+            className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-[13.5px] font-extrabold text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            <Check className="h-4 w-4" aria-hidden="true" />
+            <span>Готов</span>
+          </button>
+        </div>
+
+        {isConfirmingCancel ? (
+          order.inventoryDeducted ? (
+            <div className="space-y-2 rounded-xl border border-[#C8232C]/40 bg-[#C8232C]/15 p-2.5 text-[12.5px]">
+              <div className="font-bold text-[#FFB2B6]">
+                Продукты по заказу уже списаны. Как закрыть отмену?
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onConfirmCancel(order.id, 'return')}
+                  className="min-h-[36px] flex-1 cursor-pointer rounded-lg bg-emerald-600 px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
+                >
+                  Вернуть на склад
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onConfirmCancel(order.id, 'writeoff')}
+                  className="min-h-[36px] flex-1 cursor-pointer rounded-lg bg-[#C8232C] px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
+                >
+                  Списать (порча/брак)
+                </button>
+                <button
+                  type="button"
+                  onClick={onAbortCancel}
+                  className="min-h-[36px] cursor-pointer rounded-lg bg-[#262320] px-2.5 py-1 text-[12px] font-semibold text-[#E5DDD2]"
+                >
+                  Назад
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-[#C8232C]/15 p-2 text-[12.5px]">
+              <span className="font-semibold text-[#FFB2B6]">Отменить заказ без списания?</span>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onConfirmCancel(order.id)}
+                  className="cursor-pointer rounded-lg bg-[#C8232C] px-2.5 py-1 text-[12px] font-bold text-white disabled:opacity-50"
+                >
+                  Да, отменить
+                </button>
+                <button
+                  type="button"
+                  onClick={onAbortCancel}
+                  className="cursor-pointer rounded-lg bg-[#262320] px-2.5 py-1 text-[12px] font-semibold text-[#E5DDD2]"
+                >
+                  Нет
+                </button>
+              </div>
+            </div>
+          )
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onRequestCancel(order.id)}
+            className="inline-flex min-h-[36px] w-full cursor-pointer items-center justify-center gap-1 rounded-xl bg-transparent text-[12px] font-semibold text-[#9B9184] hover:bg-white/[0.04] hover:text-[#FF7A80]"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Отменить</span>
+          </button>
+        )}
+      </div>
+    </article>
+  );
+});
+
 export function KitchenView({
   role,
   refreshKey = 0,
@@ -84,8 +345,12 @@ export function KitchenView({
   menuItems,
   addons,
   drinks,
+  wsConnected = true,
+  incomingFlashActive = false,
+  audioEnabled,
   audioUnlocked,
   flashBannerText,
+  onToggleAudio,
   onTestAudio,
   onChangeWaitTime,
   onToggleStopList,
@@ -96,6 +361,7 @@ export function KitchenView({
   onReadyOrder,
   onCancelOrder,
 }: KitchenViewProps) {
+  const wakeLock = useWakeLock(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [kitchenTab, setKitchenTab] = useState<'orders' | 'recipes'>('orders');
   const [isStopListOpen, setIsStopListOpen] = useState(false);
@@ -132,24 +398,30 @@ export function KitchenView({
     return () => window.clearInterval(id);
   }, []);
 
-  const stoppedCount =
-    menuItems.filter((m) => m.inStopList).length +
-    addons.filter((a) => a.inStopList).length +
-    drinks.filter((d) => d.inStopList).length;
+  const stoppedCount = useMemo(
+    () =>
+      menuItems.filter((m) => m.inStopList).length +
+      addons.filter((a) => a.inStopList).length +
+      drinks.filter((d) => d.inStopList).length,
+    [addons, drinks, menuItems],
+  );
 
-  const activeOrders = orders.filter((o) => o.status === 'pending' || o.status === 'preparing');
+  const activeOrders = useMemo(
+    () => orders.filter((o) => o.status === 'pending' || o.status === 'preparing'),
+    [orders],
+  );
 
-  const handleTestSoundClick = async () => {
+  const handleTestSoundClick = useCallback(async () => {
     setTestingSound(true);
     try {
       await onTestAudio();
     } finally {
       setTestingSound(false);
     }
-  };
+  }, [onTestAudio]);
 
-  const runOrderAction = async (orderId: number, actionFn: () => Promise<void>) => {
-    setBusyOrderId(orderId);
+  const runOrderAction = useCallback(async (orderId: number, actionFn: () => Promise<void>) => {
+    setBusyOrderId((prev) => (prev === orderId ? prev : orderId));
     setActionError(null);
     try {
       await actionFn();
@@ -161,10 +433,42 @@ export function KitchenView({
       setBusyOrderId(null);
       setConfirmCancelId(null);
     }
-  };
+  }, []);
+
+  const handleAccept = useCallback(
+    (id: number) => void runOrderAction(id, () => onAcceptOrder(id)),
+    [onAcceptOrder, runOrderAction],
+  );
+  const handleDelay = useCallback(
+    (id: number) => void runOrderAction(id, () => onDelayOrder(id)),
+    [onDelayOrder, runOrderAction],
+  );
+  const handleReady = useCallback(
+    (id: number) => void runOrderAction(id, () => onReadyOrder(id)),
+    [onReadyOrder, runOrderAction],
+  );
+  const handleAbortCancel = useCallback(() => setConfirmCancelId(null), []);
+  const handleConfirmCancel = useCallback(
+    (id: number, stockAction?: 'return' | 'writeoff') =>
+      void runOrderAction(id, () => onCancelOrder(id, stockAction)),
+    [onCancelOrder, runOrderAction],
+  );
 
   return (
-    <div className="px-4 py-4 space-y-4">
+    <div
+      className={
+        incomingFlashActive
+          ? 'px-4 py-4 space-y-4 ring-4 ring-inset ring-[#E5A93C] animate-pulse'
+          : 'px-4 py-4 space-y-4'
+      }
+    >
+      {!wsConnected ? (
+        <div className="flex items-center gap-2 rounded-2xl border border-[#C8232C]/60 bg-[#C8232C]/18 px-3.5 py-2.5 text-[12.5px] font-bold text-[#FFB2B6]">
+          <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Нет связи с сервером — переподключаемся (резервный опрос активен)...</span>
+        </div>
+      ) : null}
+
       {/* Shift control header */}
       <section className="rounded-2xl bg-[#1C1A18] p-3.5 space-y-3 border border-white/[0.06]">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -176,20 +480,49 @@ export function KitchenView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={testingSound}
-              onClick={() => void handleTestSoundClick()}
-              title="Звук онлайн-заказов всегда включён — нажмите для проверки громкости"
-              className={
-                audioUnlocked
-                  ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 text-[12.5px] font-bold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/25'
-                  : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-amber-500/20 px-3 text-[12.5px] font-bold text-amber-200 ring-1 ring-amber-400/45 hover:bg-amber-500/25'
-              }
-            >
-              <Volume2 className="h-4 w-4" aria-hidden="true" />
-              <span>{audioUnlocked ? 'Звук заказа вкл · Тест' : 'Звук вкл · Нажмите для теста'}</span>
-            </button>
+            <div className="inline-flex overflow-hidden rounded-xl border border-white/[0.08]">
+              <button
+                type="button"
+                onClick={onToggleAudio}
+                title={audioEnabled ? 'Выключить звук новых заказов' : 'Включить звук новых заказов'}
+                className={
+                  audioEnabled
+                    ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 bg-emerald-500/20 px-3 text-[12.5px] font-bold text-emerald-300 hover:bg-emerald-500/25'
+                    : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 bg-[#262320] px-3 text-[12.5px] font-bold text-[#9B9184] hover:bg-[#322E2A]'
+                }
+              >
+                {audioEnabled ? (
+                  <Volume2 className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="h-4 w-4 text-[#FF7A80]" aria-hidden="true" />
+                )}
+                <span>{audioEnabled ? (audioUnlocked ? 'Звук вкл' : 'Звук вкл (тап)') : 'Без звука'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={testingSound}
+                onClick={() => void handleTestSoundClick()}
+                className="min-h-[40px] cursor-pointer border-l border-white/[0.08] bg-[#141210] px-2.5 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#262320] disabled:opacity-50"
+              >
+                Тест
+              </button>
+            </div>
+
+            {wakeLock.supported ? (
+              <button
+                type="button"
+                onClick={wakeLock.toggle}
+                title="Удерживать экран включённым во время смены"
+                className={
+                  wakeLock.enabled
+                    ? 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#262320] px-3 text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]/35'
+                    : 'inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#141210] px-3 text-[12px] font-semibold text-[#9B9184]'
+                }
+              >
+                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{wakeLock.enabled ? (wakeLock.active ? 'Экран не гаснет' : 'Экран: авто') : 'Автогашение'}</span>
+              </button>
+            ) : null}
 
             <button
               type="button"
@@ -351,192 +684,22 @@ export function KitchenView({
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-          {activeOrders.map((order) => {
-            const sourceBadge = SOURCE_BADGES[order.source];
-            const totalWait = order.requestedWaitMinutes + (order.extraDelayMinutes || 0);
-            const busy = busyOrderId === order.id;
-
-            return (
-              <article
-                key={order.id}
-                className={
-                  order.status === 'pending'
-                    ? 'flex flex-col justify-between rounded-2xl border-2 border-[#E5A93C] bg-[#1C1A18] p-4 shadow-lg'
-                    : 'flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#1C1A18] p-4'
-                }
-              >
-                <div>
-                  {/* Card header */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
-                    <div className="flex items-center gap-2">
-                      <span className="font-display text-[22px] font-black text-white tabular-nums">
-                        #{order.orderNumber}
-                      </span>
-                      <span className={`rounded-lg px-2 py-0.5 text-[11.5px] font-extrabold ${sourceBadge.className}`}>
-                        {sourceBadge.label}
-                      </span>
-                      <span
-                        className={
-                          order.status === 'pending'
-                            ? 'rounded-lg bg-[#E5A93C]/20 px-2 py-0.5 text-[11.5px] font-bold text-[#E5A93C]'
-                            : 'rounded-lg bg-sky-500/20 px-2 py-0.5 text-[11.5px] font-bold text-sky-300'
-                        }
-                      >
-                        {order.status === 'pending' ? 'Новый' : 'Готовится'}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2 text-[13px] font-bold tabular-nums">
-                      <span className="text-[#9B9184]">{formatArrivalClock(order.createdAt)}</span>
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-[#141210] px-2 py-1 text-[#E5A93C]">
-                        <Timer className="h-3.5 w-3.5" aria-hidden="true" />
-                        {formatElapsedTimer(order.createdAt, nowMs)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Meta line */}
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px]">
-                    <span className="font-semibold text-[#F7F2EA]">
-                      {order.fulfillment === 'pickup' ? 'Самовывоз' : 'Поесть в зале'}
-                      {order.customerName ? ` · ${order.customerName}` : ''}
-                    </span>
-                    <span className="font-bold text-[#E5A93C] tabular-nums">
-                      Готовность: ~{totalWait} мин
-                      {order.extraDelayMinutes > 0 ? ` (+${order.extraDelayMinutes} мин)` : ''}
-                    </span>
-                  </div>
-
-                  {/* Items & loud modifier badges */}
-                  <ul className="mt-3 space-y-2.5">
-                    {order.items.map((line, idx) => (
-                      <li key={idx} className="rounded-xl bg-[#141210] p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-display text-[16px] font-extrabold text-white">
-                            {line.name} ×{line.quantity}
-                          </span>
-                          <div className="flex items-center gap-2">
-                            {line.kind === 'shawarma' ? (
-                              <button
-                                type="button"
-                                onClick={() => setRecipeLine(line)}
-                                className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 rounded-lg bg-[#262320] px-2 py-1 text-[11.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A]"
-                              >
-                                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Техкарта</span>
-                              </button>
-                            ) : null}
-                            <span className="text-[13px] font-bold text-[#9B9184] tabular-nums">
-                              {formatPriceRub(line.lineTotalRub)}
-                            </span>
-                          </div>
-                        </div>
-
-                        {(line.removedIngredients.length > 0 || line.addons.length > 0) ? (
-                          <div className="mt-2 flex flex-wrap gap-1.5">
-                            {line.removedIngredients.map((rem) => (
-                              <span
-                                key={rem}
-                                className="rounded-md bg-[#C8232C] px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-white"
-                              >
-                                {rem}
-                              </span>
-                            ))}
-                            {line.addons.map((addon) => (
-                              <span
-                                key={addon.id}
-                                className={
-                                  addon.id === 'double-meat' || addon.id === 'cheese'
-                                    ? 'rounded-md bg-[#E5A93C] px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-[#121110]'
-                                    : 'rounded-md bg-emerald-500/25 px-2 py-0.5 text-[11.5px] font-black uppercase tracking-wide text-emerald-300 ring-1 ring-emerald-400/40'
-                                }
-                              >
-                                + {addon.name}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
-
-                  {order.comment ? (
-                    <div className="mt-2.5 rounded-xl border border-[#E5A93C]/35 bg-[#E5A93C]/10 px-3 py-2 text-[13px] font-semibold text-[#F7F2EA]">
-                      Комментарий: {order.comment}
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* Action controls */}
-                <div className="mt-4 space-y-2 border-t border-white/[0.06] pt-3">
-                  <div className="flex flex-wrap gap-2">
-                    {order.status === 'pending' ? (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void runOrderAction(order.id, () => onAcceptOrder(order.id))}
-                        className="min-h-[44px] flex-1 cursor-pointer rounded-xl bg-sky-600 px-3 text-[13.5px] font-bold text-white hover:bg-sky-500 disabled:opacity-50"
-                      >
-                        Принять
-                      </button>
-                    ) : null}
-
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void runOrderAction(order.id, () => onDelayOrder(order.id))}
-                      className="min-h-[44px] flex-1 cursor-pointer rounded-xl bg-[#262320] px-3 text-[13px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
-                    >
-                      Очередь (+15 мин)
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void runOrderAction(order.id, () => onReadyOrder(order.id))}
-                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-[13.5px] font-extrabold text-white hover:bg-emerald-500 disabled:opacity-50"
-                    >
-                      <Check className="h-4 w-4" aria-hidden="true" />
-                      <span>Готов</span>
-                    </button>
-                  </div>
-
-                  {confirmCancelId === order.id ? (
-                    <div className="flex items-center justify-between gap-2 rounded-xl bg-[#C8232C]/15 p-2 text-[12.5px]">
-                      <span className="font-semibold text-[#FFB2B6]">Отменить заказ без списания?</span>
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void runOrderAction(order.id, () => onCancelOrder(order.id))}
-                          className="cursor-pointer rounded-lg bg-[#C8232C] px-2.5 py-1 text-[12px] font-bold text-white"
-                        >
-                          Да, отменить
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmCancelId(null)}
-                          className="cursor-pointer rounded-lg bg-[#262320] px-2.5 py-1 text-[12px] font-semibold text-[#E5DDD2]"
-                        >
-                          Нет
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setConfirmCancelId(order.id)}
-                      className="inline-flex min-h-[36px] w-full cursor-pointer items-center justify-center gap-1 rounded-xl bg-transparent text-[12px] font-semibold text-[#9B9184] hover:bg-white/[0.04] hover:text-[#FF7A80]"
-                    >
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Отменить</span>
-                    </button>
-                  )}
-                </div>
-              </article>
-            );
-          })}
+          {activeOrders.map((order) => (
+            <KitchenOrderCard
+              key={order.id}
+              order={order}
+              nowMs={nowMs}
+              busy={busyOrderId === order.id}
+              isConfirmingCancel={confirmCancelId === order.id}
+              onSelectRecipe={setRecipeLine}
+              onAccept={handleAccept}
+              onDelay={handleDelay}
+              onReady={handleReady}
+              onRequestCancel={setConfirmCancelId}
+              onAbortCancel={handleAbortCancel}
+              onConfirmCancel={handleConfirmCancel}
+            />
+          ))}
         </div>
       )}
 

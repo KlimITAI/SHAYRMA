@@ -4,6 +4,7 @@ export type MiniAppPlatform = 'telegram' | 'max' | 'web';
 export type UserRole = 'guest' | 'cook' | 'admin';
 export type OrderSource = 'telegram' | 'max' | 'web' | 'window';
 export type OrderStatus = 'pending' | 'preparing' | 'ready' | 'cancelled';
+export type PaymentMethod = 'cash' | 'transfer' | 'card';
 
 export interface CategoryFilter {
   id: FlavorCategoryId;
@@ -143,6 +144,9 @@ export interface BackendOrder {
   estimatedReadyAt: string | null;
   comment: string;
   totalPriceRub: number;
+  paymentMethod?: PaymentMethod;
+  cancelStockAction?: string | null;
+  idempotencyKey?: string | null;
   items: BackendOrderLine[];
   inventoryDeducted: boolean;
   shiftDate: string;
@@ -165,8 +169,11 @@ export interface IngredientStock {
   expectedGrams: number;
   warningGrams: number;
   targetGrams: number;
+  costPriceRubPerKg?: number;
+  lowAlertActive?: boolean;
   actualClosingGrams: number | null;
   discrepancyGrams: number | null;
+  discrepancyCostRub?: number | null;
   shiftDate: string;
 }
 
@@ -219,10 +226,34 @@ export interface AddonRecipeRow {
   grams: number;
 }
 
+export interface ShiftStatusResponse {
+  shiftDate: string;
+  activeShift: {
+    id: number;
+    shiftDate: string;
+    status: string;
+    openedAt: string;
+    closedAt: string | null;
+  } | null;
+  unclosedPreviousShifts: Array<{
+    id: number;
+    shiftDate: string;
+    openedAt: string;
+  }>;
+  unfinishedOrders: Array<{
+    id: number;
+    orderNumber: number;
+    status: OrderStatus;
+    source: OrderSource;
+    totalPriceRub: number;
+  }>;
+}
+
 export interface EveningReport {
   shiftDate: string;
   endDate: string;
   cookCanEditStock: boolean;
+  shiftStatus?: ShiftStatusResponse;
   ingredients: IngredientStock[];
   soldByMenuItem: SoldMenuItemRow[];
   recentMovements: InventoryMovementRow[];
@@ -235,6 +266,12 @@ export interface EveningReport {
     onlineCount: number;
     windowCount: number;
     averageCheckRub: number;
+    cancelledCount?: number;
+    cancelledAmountRub?: number;
+    costTotalRub?: number;
+    totalDiscrepancyCostRub?: number;
+    bySource?: Record<string, number>;
+    byPayment?: Record<PaymentMethod, number>;
   };
 }
 
@@ -242,8 +279,41 @@ export interface StaffMember {
   id: number | null;
   platform: 'telegram' | 'max' | 'web';
   platformUserId: string;
+  linkedTelegramId?: string;
+  linkedMaxId?: string;
   username: string;
   firstName: string;
   role: UserRole;
   isEnvSuperAdmin?: boolean;
+}
+
+export interface StaffLinkCodeResponse {
+  code: string;
+  role: 'cook' | 'admin';
+  targetName: string;
+  expiresAt: string;
+}
+
+export interface BlackBoxStatusResponse {
+  enabled: boolean;
+  lastSnapshotAt?: string | null;
+  latestProtectedFromZeroOverwrite?: boolean;
+  snapshotCount?: number;
+  snapshots: Array<{ fileName: string; sizeBytes: number; mtimeIso: string }>;
+  latest: {
+    capturedAtLocal: string;
+    reason: string;
+    shiftDate: string;
+    ingredients: Array<{ id: string; name: string; currentGrams: number }>;
+  } | null;
+  journal: Array<{
+    timestampLocal: string;
+    actor: string;
+    reason: string;
+    ingredientId: string;
+    deltaGrams: number;
+    balanceBefore: number;
+    balanceAfter: number;
+  }>;
+  backups: Array<{ fileName: string; sizeBytes: number; createdAt: string }>;
 }

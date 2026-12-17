@@ -36,7 +36,13 @@ export function Header({
     : 'bg-amber-400';
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110]/94 px-3 py-2 backdrop-blur-md sm:rounded-t-[32px] sm:px-4">
+    <header
+      className={
+        activeView === 'storefront'
+          ? 'sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110]/94 px-3 py-2 backdrop-blur-md sm:rounded-t-[32px] sm:px-4'
+          : 'sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110] px-3 py-2 sm:rounded-t-[32px] sm:px-4'
+      }
+    >
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"

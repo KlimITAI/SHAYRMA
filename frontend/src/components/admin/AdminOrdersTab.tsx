@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Search } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
-import type { BackendOrder, OrderSource, OrderStatus } from '../../types/menu';
+import type { BackendOrder, OrderSource, OrderStatus, PaymentMethod } from '../../types/menu';
 import { formatPriceRub } from '../../utils/menuLogic';
 
 const STATUS_FILTERS: Array<{ id: string; label: string }> = [
@@ -33,38 +33,89 @@ const SOURCE_LABELS: Record<OrderSource, string> = {
   window: 'Окно',
 };
 
+const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  cash: 'Наличные',
+  transfer: 'Перевод',
+  card: 'Карта',
+};
+
+const PAGE_LIMIT = 25;
+
 export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [period, setPeriod] = useState<'today' | 'week' | 'all'>('today');
+  const [searchDraft, setSearchDraft] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [orders, setOrders] = useState<BackendOrder[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchDraft.trim());
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchDraft]);
+
+  const computeDateFrom = useCallback(() => {
+    const now = new Date();
+    if (period === 'today') {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Novokuznetsk' }).format(now);
+    }
+    if (period === 'week') {
+      const weekAgo = new Date(now.getTime() - 6 * 86_400_000);
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Novokuznetsk' }).format(weekAgo);
+    }
+    return undefined;
+  }, [period]);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const now = new Date();
-      let dateFrom: string | undefined;
-      if (period === 'today') {
-        dateFrom = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Novokuznetsk' }).format(now);
-      } else if (period === 'week') {
-        const weekAgo = new Date(now.getTime() - 6 * 86_400_000);
-        dateFrom = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Novokuznetsk' }).format(weekAgo);
-      }
       const res = await apiClient.getAdminOrders({
         status: statusFilter,
         source: sourceFilter,
-        dateFrom,
+        dateFrom: computeDateFrom(),
+        search: debouncedSearch || undefined,
+        limit: PAGE_LIMIT,
+        offset: 0,
       });
       setOrders(res.orders);
+      setTotalCount(res.total);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Не удалось загрузить историю заказов');
     } finally {
       setLoading(false);
     }
-  }, [period, sourceFilter, statusFilter]);
+  }, [computeDateFrom, debouncedSearch, sourceFilter, statusFilter]);
+
+  const loadMoreOrders = useCallback(async () => {
+    if (loadingMore || orders.length >= totalCount) return;
+    setLoadingMore(true);
+    try {
+      const res = await apiClient.getAdminOrders({
+        status: statusFilter,
+        source: sourceFilter,
+        dateFrom: computeDateFrom(),
+        search: debouncedSearch || undefined,
+        limit: PAGE_LIMIT,
+        offset: orders.length,
+      });
+      setOrders((prev) => {
+        const seen = new Set(prev.map((o) => o.id));
+        return [...prev, ...res.orders.filter((o) => !seen.has(o.id))];
+      });
+      setTotalCount(res.total);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Не удалось догрузить заказы');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [computeDateFrom, debouncedSearch, loadingMore, orders.length, sourceFilter, statusFilter, totalCount]);
 
   useEffect(() => {
     void loadOrders();
@@ -140,6 +191,28 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
             </button>
           ))}
         </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9B9184]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
+              placeholder="Поиск по № заказа, телефону, имени или блюду..."
+              aria-label="Поиск заказов"
+              className="min-h-[38px] w-full rounded-xl bg-[#141210] pl-8 pr-3 text-[12.5px] text-white placeholder-[#70675D]"
+            />
+          </div>
+          {!loading && !loadError ? (
+            <span className="text-[11.5px] font-semibold text-[#9B9184] tabular-nums">
+              Показано {orders.length} из {totalCount}
+            </span>
+          ) : null}
+        </div>
       </div>
 
       {loading ? (
@@ -176,6 +249,11 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
                   <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-semibold text-[#E5DDD2]">
                     {STATUS_LABELS[order.status]}
                   </span>
+                  {order.paymentMethod ? (
+                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                      {PAYMENT_LABELS[order.paymentMethod]}
+                    </span>
+                  ) : null}
                 </div>
                 <span className="font-display text-[15px] font-extrabold text-[#F7F2EA] tabular-nums">
                   {formatPriceRub(order.totalPriceRub)}
@@ -201,6 +279,17 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
               </ul>
             </div>
           ))}
+
+          {orders.length < totalCount ? (
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void loadMoreOrders()}
+              className="w-full min-h-[42px] cursor-pointer rounded-xl bg-[#262320] text-[13px] font-bold text-[#F7F2EA] hover:bg-[#322E2A] disabled:opacity-50"
+            >
+              {loadingMore ? 'Загружаем...' : `Показать ещё (${totalCount - orders.length})`}
+            </button>
+          ) : null}
         </div>
       )}
     </div>

@@ -62,11 +62,19 @@ export async function openSqlAdapter(databaseUrl) {
     const ssl = /sslmode=require/i.test(databaseUrl)
       ? { rejectUnauthorized: false }
       : undefined;
-    const pool = new Pool({ connectionString: databaseUrl, ssl });
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      ssl,
+      max: 10,
+      connectionTimeoutMillis: 5000,
+      idleTimeoutMillis: 30000,
+      statement_timeout: 15000,
+    });
     const rootExec = createPgExecutor(pool);
 
     return {
       ...rootExec,
+      filePath: null,
       async transaction(fn) {
         const client = await pool.connect();
         try {
@@ -80,6 +88,9 @@ export async function openSqlAdapter(databaseUrl) {
         } finally {
           client.release();
         }
+      },
+      async backupToFile() {
+        return { supported: false, reason: 'SQLite binary backup only applies to file SQLite DBs' };
       },
       async close() {
         await pool.end();
@@ -95,10 +106,15 @@ export async function openSqlAdapter(databaseUrl) {
   const sqlite = new DatabaseSync(filePath);
   sqlite.exec('PRAGMA journal_mode = WAL;');
   sqlite.exec('PRAGMA busy_timeout = 5000;');
+  sqlite.exec('PRAGMA synchronous = NORMAL;');
+  sqlite.exec('PRAGMA foreign_keys = ON;');
+  sqlite.exec('PRAGMA temp_store = MEMORY;');
+  sqlite.exec('PRAGMA wal_autocheckpoint = 1000;');
   const rootExec = createSqliteExecutor(sqlite);
 
   return {
     ...rootExec,
+    filePath: filePath === ':memory:' ? null : path.resolve(filePath),
     async transaction(fn) {
       sqlite.exec('BEGIN IMMEDIATE');
       try {
@@ -110,7 +126,19 @@ export async function openSqlAdapter(databaseUrl) {
         throw error;
       }
     },
+    async backupToFile(destFilePath) {
+      const target = path.resolve(destFilePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const escaped = target.replace(/'/g, "''");
+      sqlite.exec(`VACUUM INTO '${escaped}'`);
+      return { supported: true, filePath: target };
+    },
     async close() {
+      try {
+        sqlite.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      } catch {
+        // Ignore checkpoint errors on read-only or in-memory handles
+      }
       sqlite.close();
     },
   };

@@ -57,6 +57,14 @@ export function buildCommandsPayload() {
         command: 'start',
         description: 'Открыть меню Любо-Шаурма',
       },
+      {
+        command: 'id',
+        description: 'Показать ваш ID для выдачи прав',
+      },
+      {
+        command: 'link',
+        description: 'Привязать сотрудника кодом из админки',
+      },
     ],
   };
 }

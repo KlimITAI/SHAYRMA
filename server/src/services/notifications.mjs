@@ -1,8 +1,20 @@
+import { extractConfiguredSecrets, scrubSecrets } from '../config/secrets.mjs';
+
+const MAX_TG_LENGTH = 4096;
+const MAX_MAX_LENGTH = 4000;
+const BLOCKED_TTL_MS = 15 * 60_000;
+
 const SOURCE_LABELS = {
   telegram: 'Telegram',
   max: 'MAX',
   web: 'Сайт',
   window: 'Окно',
+};
+
+const PAYMENT_LABELS = {
+  cash: 'Наличные',
+  transfer: 'Перевод',
+  card: 'Карта',
 };
 
 const STATUS_LABELS = {
@@ -12,36 +24,83 @@ const STATUS_LABELS = {
   cancelled: '🔴 Отменён',
 };
 
-function formatOrderItemsForBot(order) {
-  return order.items
+export function escapeTelegramHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function sanitizePlainText(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim();
+}
+
+export function truncateText(text, maxLen) {
+  const str = String(text ?? '');
+  if (str.length <= maxLen) return str;
+  const suffix = '\n…(обрезано)';
+  return `${str.slice(0, Math.max(0, maxLen - suffix.length))}${suffix}`;
+}
+
+function buildTelHref(rawPhone) {
+  const cleaned = String(rawPhone || '').replace(/[^\d+]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('8') && cleaned.length === 11) {
+    return `tel:+7${cleaned.slice(1)}`;
+  }
+  if (!cleaned.startsWith('+') && cleaned.length === 10) {
+    return `tel:+7${cleaned}`;
+  }
+  return `tel:${cleaned}`;
+}
+
+function formatOrderItemsLines(order, escapeFn) {
+  return (order.items || [])
     .map((line) => {
+      const safeName = escapeFn(line.name);
       const addons =
         line.addons && line.addons.length > 0
-          ? ` (+ ${line.addons.map((a) => a.name).join(', ')})`
+          ? ` (+ ${line.addons.map((a) => escapeFn(a.name)).join(', ')})`
           : '';
       const removed =
         line.removedIngredients && line.removedIngredients.length > 0
-          ? ` [БЕЗ: ${line.removedIngredients.join(', ')}]`
+          ? ` [БЕЗ: ${line.removedIngredients.map((r) => escapeFn(r)).join(', ')}]`
           : '';
-      return `• ${line.name} ×${line.quantity}${addons}${removed}`;
+      return `• ${safeName} ×${Number(line.quantity || 1)}${addons}${removed}`;
     })
     .join('\n');
 }
 
-export function formatStaffOrderMessage(order) {
-  const effectiveWait = order.requestedWaitMinutes + (order.extraDelayMinutes || 0);
+export function formatStaffOrderMessage(order, mode = 'plain') {
+  const isHtml = mode === 'html';
+  const esc = isHtml ? escapeTelegramHtml : sanitizePlainText;
+  const effectiveWait = Number(order.requestedWaitMinutes || 15) + Number(order.extraDelayMinutes || 0);
+  const payLabel = PAYMENT_LABELS[order.paymentMethod] || 'Наличные';
+
   const lines = [
-    `Заказ #${order.orderNumber} · ${SOURCE_LABELS[order.source] || order.source}`,
-    `Статус: ${STATUS_LABELS[order.status] || order.status}`,
-    `Получение: ${order.fulfillment === 'pickup' ? 'Самовывоз' : 'В зале'} (~${effectiveWait} мин)`,
+    `Заказ #${Number(order.orderNumber)} · ${esc(SOURCE_LABELS[order.source] || order.source)}`,
+    `Статус: ${STATUS_LABELS[order.status] || esc(order.status)}`,
+    `Получение: ${order.fulfillment === 'pickup' ? 'Самовывоз' : 'В зале'} (~${effectiveWait} мин) · ${payLabel}`,
   ];
-  if (order.customerName) lines.push(`Клиент: ${order.customerName}`);
-  if (order.phone) lines.push(`Телефон: ${order.phone}`);
-  lines.push('', formatOrderItemsForBot(order), '', `Итого: ${order.totalPriceRub} ₽`);
-  if (order.comment) {
-    lines.push(`Комментарий: ${order.comment}`);
+  if (order.customerName) {
+    lines.push(`Клиент: ${esc(sanitizePlainText(order.customerName).slice(0, 120))}`);
   }
-  return lines.join('\n');
+  if (order.phone) {
+    const safePhone = esc(sanitizePlainText(order.phone).slice(0, 40));
+    const telHref = buildTelHref(order.phone);
+    lines.push(
+      isHtml && telHref ? `Телефон: <a href="${telHref}">${safePhone}</a>` : `Телефон: ${safePhone}`,
+    );
+  }
+  lines.push('', formatOrderItemsLines(order, esc), '', `Итого: ${Number(order.totalPriceRub || 0)} ₽`);
+  if (order.comment) {
+    const shortComment = sanitizePlainText(order.comment).slice(0, 500);
+    lines.push(`Комментарий: ${esc(shortComment)}`);
+  }
+
+  return truncateText(lines.join('\n'), isHtml ? MAX_TG_LENGTH : MAX_MAX_LENGTH);
 }
 
 function buildTelegramStaffKeyboard(order) {
@@ -76,178 +135,456 @@ function buildMaxStaffAttachments(order) {
   return [{ type: 'inline_keyboard', payload: { buttons: [row1, row2] } }];
 }
 
-export function createNotificationService({ db, config, fetchFn = globalThis.fetch }) {
-  async function callTelegram(method, body) {
-    if (!config.telegramBotToken) return null;
-    try {
-      const res = await fetchFn(
-        `https://api.telegram.org/bot${config.telegramBotToken}/${method}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(4000),
-        },
-      );
-      const data = await res.json();
-      return data?.ok ? data.result : null;
-    } catch (error) {
-      console.error(`Telegram ${method} failed:`, error instanceof Error ? error.message : String(error));
-      return null;
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function createNotificationService({
+  db,
+  config,
+  fetchFn = globalThis.fetch,
+  logger = console,
+}) {
+  const secrets = extractConfiguredSecrets(config);
+  const blockedRecipients = new Map();
+  const queue = [];
+  let activeWorkers = 0;
+  const maxConcurrency = 4;
+  let drainWaiters = [];
+  let shuttingDown = false;
+
+  const statusMetrics = {
+    telegramLastOkAt: null,
+    telegramLastError: null,
+    maxLastOkAt: null,
+    maxLastError: null,
+  };
+
+  function isBlocked(platform, targetId) {
+    const key = `${platform}:${targetId}`;
+    const expiresAt = blockedRecipients.get(key);
+    if (!expiresAt) return false;
+    if (Date.now() > expiresAt) {
+      blockedRecipients.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  function markBlocked(platform, targetId, reason) {
+    const key = `${platform}:${targetId}`;
+    blockedRecipients.set(key, Date.now() + BLOCKED_TTL_MS);
+    logger.warn(`[notify] Recipient unreachable (${key}), muting retries for 15m: ${scrubSecrets(reason, secrets)}`);
+  }
+
+  function flushDrainWaiters() {
+    if (queue.length === 0 && activeWorkers === 0) {
+      const waiters = drainWaiters;
+      drainWaiters = [];
+      for (const resolve of waiters) resolve();
     }
   }
 
-  async function callMax(method, pathAndQuery, body) {
-    if (!config.maxBotToken) return null;
-    const base = (config.maxApiBase || 'https://platform-api.max.ru').replace(/\/+$/, '');
-    try {
-      const res = await fetchFn(`${base}${pathAndQuery}`, {
-        method,
-        headers: {
-          Authorization: config.maxBotToken,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(4000),
-      });
-      const text = await res.text();
-      return text ? JSON.parse(text) : null;
-    } catch (error) {
-      console.error(`MAX ${method} ${pathAndQuery} failed:`, error instanceof Error ? error.message : String(error));
-      return null;
+  function pumpQueue() {
+    while (activeWorkers < maxConcurrency && queue.length > 0) {
+      const job = queue.shift();
+      activeWorkers += 1;
+      Promise.resolve()
+        .then(job.fn)
+        .then(job.resolve, job.reject)
+        .finally(() => {
+          activeWorkers -= 1;
+          pumpQueue();
+          flushDrainWaiters();
+        });
     }
+  }
+
+  function enqueue(fn) {
+    return new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      pumpQueue();
+    });
+  }
+
+  async function callTelegram(method, body, targetIdHint = '') {
+    if (!config.telegramBotToken) return null;
+    if (targetIdHint && isBlocked('telegram', targetIdHint)) return null;
+
+    const cleanBody =
+      typeof body?.text === 'string'
+        ? { ...body, text: truncateText(body.text, MAX_TG_LENGTH) }
+        : body;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const res = await fetchFn(
+          `https://api.telegram.org/bot${config.telegramBotToken}/${method}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(cleanBody),
+            signal: AbortSignal.timeout(4000),
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        const statusCode = Number(res.status || data?.error_code || (data?.ok ? 200 : 500));
+
+        if (data?.ok) {
+          statusMetrics.telegramLastOkAt = new Date().toISOString();
+          statusMetrics.telegramLastError = null;
+          return data.result;
+        }
+
+        const desc = String(data?.description || `HTTP ${statusCode}`);
+        if (statusCode === 403 || /blocked|chat not found|user is deactivated/i.test(desc)) {
+          if (targetIdHint) markBlocked('telegram', targetIdHint, desc);
+          return null;
+        }
+        if (statusCode === 400 && /can't parse entities/i.test(desc) && cleanBody?.parse_mode) {
+          // Safe automatic fallback to plain text if Telegram HTML entity parsing ever rejects unusual payload
+          const retryRes = await fetchFn(
+            `https://api.telegram.org/bot${config.telegramBotToken}/${method}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...cleanBody, parse_mode: undefined }),
+              signal: AbortSignal.timeout(4000),
+            },
+          );
+          const retryData = await retryRes.json().catch(() => ({}));
+          return retryData?.ok ? retryData.result : null;
+        }
+        if (statusCode === 429) {
+          const retrySec = Number(data?.parameters?.retry_after || 1);
+          const waitMs = Math.min(5000, Math.max(300, retrySec * 1000));
+          if (!shuttingDown && attempt < 2) {
+            await sleep(waitMs);
+            continue;
+          }
+          statusMetrics.telegramLastError = `429 Rate limit`;
+          return null;
+        }
+        if (statusCode >= 500 && !shuttingDown && attempt < 2) {
+          await sleep(250 * 2 ** attempt);
+          continue;
+        }
+
+        statusMetrics.telegramLastError = scrubSecrets(desc, secrets);
+        return null;
+      } catch (error) {
+        const msg = scrubSecrets(error, secrets);
+        statusMetrics.telegramLastError = msg;
+        if (!shuttingDown && attempt < 2) {
+          await sleep(250 * 2 ** attempt);
+          continue;
+        }
+        logger.error(`Telegram ${method} failed:`, msg);
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async function callMax(method, pathAndQuery, body, targetIdHint = '') {
+    if (!config.maxBotToken) return null;
+    if (targetIdHint && isBlocked('max', targetIdHint)) return null;
+
+    const base = (config.maxApiBase || 'https://platform-api.max.ru').replace(/\/+$/, '');
+    const cleanBody =
+      typeof body?.text === 'string'
+        ? { ...body, text: truncateText(body.text, MAX_MAX_LENGTH) }
+        : body;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const res = await fetchFn(`${base}${pathAndQuery}`, {
+          method,
+          headers: {
+            Authorization: config.maxBotToken,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(cleanBody),
+          signal: AbortSignal.timeout(4000),
+        });
+        const text = await res.text();
+        let parsed = null;
+        try {
+          parsed = text ? JSON.parse(text) : null;
+        } catch {
+          parsed = null;
+        }
+
+        if (res.ok) {
+          statusMetrics.maxLastOkAt = new Date().toISOString();
+          statusMetrics.maxLastError = null;
+          return parsed;
+        }
+
+        const status = Number(res.status || 0);
+        if (status === 403 || status === 404) {
+          if (targetIdHint) markBlocked('max', targetIdHint, text || `HTTP ${status}`);
+          return null;
+        }
+        if (status === 429) {
+          const retryHeader = res.headers?.get?.('retry-after');
+          const retrySec = Number(retryHeader || 1);
+          const waitMs = Math.min(5000, Math.max(300, (Number.isFinite(retrySec) ? retrySec : 1) * 1000));
+          if (!shuttingDown && attempt < 2) {
+            await sleep(waitMs);
+            continue;
+          }
+          statusMetrics.maxLastError = '429 Rate limit';
+          return null;
+        }
+        if (status >= 500 && !shuttingDown && attempt < 2) {
+          await sleep(250 * 2 ** attempt);
+          continue;
+        }
+
+        statusMetrics.maxLastError = scrubSecrets(text || `HTTP ${status}`, secrets);
+        return null;
+      } catch (error) {
+        const msg = scrubSecrets(error, secrets);
+        statusMetrics.maxLastError = msg;
+        if (!shuttingDown && attempt < 2) {
+          await sleep(250 * 2 ** attempt);
+          continue;
+        }
+        logger.error(`MAX ${method} ${pathAndQuery} failed:`, msg);
+        return null;
+      }
+    }
+    return null;
   }
 
   async function sendDirectMessengerText(platform, platformUserId, text) {
+    const cleanId = String(platformUserId || '').trim();
+    if (!cleanId) return false;
     if (platform === 'telegram') {
-      await callTelegram('sendMessage', { chat_id: String(platformUserId), text });
-    } else if (platform === 'max') {
-      await callMax('POST', `/messages?user_id=${encodeURIComponent(String(platformUserId))}`, { text });
+      const res = await callTelegram(
+        'sendMessage',
+        { chat_id: cleanId, text: truncateText(text, MAX_TG_LENGTH) },
+        cleanId,
+      );
+      return Boolean(res?.message_id);
     }
+    if (platform === 'max') {
+      const res = await callMax(
+        'POST',
+        `/messages?user_id=${encodeURIComponent(cleanId)}`,
+        { text: truncateText(text, MAX_MAX_LENGTH) },
+        cleanId,
+      );
+      return Boolean(res?.message?.body?.mid || res);
+    }
+    return false;
   }
 
   return {
+    clearBlockedRecipient(platform, platformUserId) {
+      blockedRecipients.delete(`${String(platform).toLowerCase()}:${String(platformUserId)}`);
+    },
+
     async notifyNewOrderToStaff(order) {
-      const staff = await db.listStaffRecipients();
-      if (staff.length === 0) return [];
+      return enqueue(async () => {
+        const staff = await db.listStaffRecipients();
+        if (staff.length === 0) return [];
 
-      const text = formatStaffOrderMessage(order);
-      const deliveries = await Promise.all(
-        staff.map(async (member) => {
-          if (member.platform === 'telegram' && config.telegramBotToken) {
-            const result = await callTelegram('sendMessage', {
-              chat_id: String(member.platformUserId),
-              text,
-              reply_markup: buildTelegramStaffKeyboard(order),
-            });
-            if (result?.message_id) {
-              return {
-                platform: 'telegram',
-                recipientId: String(member.platformUserId),
-                messageId: result.message_id,
-              };
-            }
-          } else if (member.platform === 'max' && config.maxBotToken) {
-            const result = await callMax(
-              'POST',
-              `/messages?user_id=${encodeURIComponent(String(member.platformUserId))}`,
-              {
-                text,
-                attachments: buildMaxStaffAttachments(order),
-              },
-            );
-            const mid = result?.message?.body?.mid || null;
-            if (mid) {
-              return {
-                platform: 'max',
-                recipientId: String(member.platformUserId),
-                messageId: mid,
-              };
-            }
-          }
-          return null;
-        }),
-      );
-      const sentRefs = deliveries.filter(Boolean);
+        const tgText = formatStaffOrderMessage(order, 'html');
+        const maxText = formatStaffOrderMessage(order, 'plain');
 
-      if (sentRefs.length > 0) {
-        await db.saveOrderStaffNotifications(order.id, sentRefs);
-      }
-      return sentRefs;
+        const deliveries = await Promise.all(
+          staff.map(async (member) => {
+            const uid = String(member.platformUserId);
+            if (member.platform === 'telegram' && config.telegramBotToken) {
+              const result = await callTelegram(
+                'sendMessage',
+                {
+                  chat_id: uid,
+                  text: tgText,
+                  parse_mode: 'HTML',
+                  reply_markup: buildTelegramStaffKeyboard(order),
+                },
+                uid,
+              );
+              if (result?.message_id) {
+                return { platform: 'telegram', recipientId: uid, messageId: result.message_id };
+              }
+            } else if (member.platform === 'max' && config.maxBotToken) {
+              const result = await callMax(
+                'POST',
+                `/messages?user_id=${encodeURIComponent(uid)}`,
+                {
+                  text: maxText,
+                  attachments: buildMaxStaffAttachments(order),
+                },
+                uid,
+              );
+              const mid = result?.message?.body?.mid || null;
+              if (mid) {
+                return { platform: 'max', recipientId: uid, messageId: mid };
+              }
+            }
+            return null;
+          }),
+        );
+
+        const sentRefs = deliveries.filter(Boolean);
+        if (sentRefs.length > 0) {
+          await db.saveOrderStaffNotifications(order.id, sentRefs);
+        }
+        return sentRefs;
+      });
     },
 
     async syncStaffOrderMessages(order) {
       const refs = Array.isArray(order.staffNotifications) ? order.staffNotifications : [];
       if (refs.length === 0) return;
 
-      const text = formatStaffOrderMessage(order);
-      await Promise.allSettled(
-        refs.map(async (ref) => {
-          if (ref.platform === 'telegram' && config.telegramBotToken) {
-            await callTelegram('editMessageText', {
-              chat_id: String(ref.recipientId),
-              message_id: ref.messageId,
-              text,
-              reply_markup: buildTelegramStaffKeyboard(order),
-            });
-          } else if (ref.platform === 'max' && config.maxBotToken) {
-            await callMax(
-              'PUT',
-              `/messages?message_id=${encodeURIComponent(String(ref.messageId))}`,
-              {
-                text,
-                attachments: buildMaxStaffAttachments(order),
-              },
-            );
-          }
-        }),
-      );
+      return enqueue(async () => {
+        const tgText = formatStaffOrderMessage(order, 'html');
+        const maxText = formatStaffOrderMessage(order, 'plain');
+        await Promise.allSettled(
+          refs.map(async (ref) => {
+            const rid = String(ref.recipientId);
+            if (ref.platform === 'telegram' && config.telegramBotToken) {
+              await callTelegram(
+                'editMessageText',
+                {
+                  chat_id: rid,
+                  message_id: ref.messageId,
+                  text: tgText,
+                  parse_mode: 'HTML',
+                  reply_markup: buildTelegramStaffKeyboard(order),
+                },
+                rid,
+              );
+            } else if (ref.platform === 'max' && config.maxBotToken) {
+              await callMax(
+                'PUT',
+                `/messages?message_id=${encodeURIComponent(String(ref.messageId))}`,
+                {
+                  text: maxText,
+                  attachments: buildMaxStaffAttachments(order),
+                },
+                rid,
+              );
+            }
+          }),
+        );
+      });
     },
 
     async notifyCustomerStatus(order, eventType) {
-      // Offline window orders and web browser sessions receive no external messenger pushes
       if (order.source === 'window' || (order.platform !== 'telegram' && order.platform !== 'max')) {
         return;
       }
       if (!order.platformUserId) return;
 
-      const totalWait = order.requestedWaitMinutes + (order.extraDelayMinutes || 0);
-      let message = null;
+      return enqueue(async () => {
+        const totalWait = Number(order.requestedWaitMinutes || 15) + Number(order.extraDelayMinutes || 0);
+        let message = null;
 
-      if (eventType === 'preparing') {
-        message = `Заказ #${order.orderNumber} принят в работу! Ориентировочная готовность: ~${totalWait} мин.`;
-      } else if (eventType === 'delayed') {
-        message = `Заказ #${order.orderNumber}: Из-за большой очереди время ожидания увеличено на 15 мин (всего ~${totalWait} мин).`;
-      } else if (eventType === 'ready') {
-        message = `Заказ #${order.orderNumber}: Заказ готов, забирайте! ул. Ленина, 106/2, Осинники`;
-      } else if (eventType === 'cancelled') {
-        message = `Заказ #${order.orderNumber} отменён. Если это ошибка — оформите заказ заново или позвоните на точку.`;
-      }
+        if (eventType === 'preparing') {
+          message = `Заказ #${order.orderNumber} принят в работу! Ориентировочная готовность: ~${totalWait} мин.`;
+        } else if (eventType === 'delayed') {
+          message = `Заказ #${order.orderNumber}: Из-за большой очереди время ожидания увеличено на 15 мин (всего ~${totalWait} мин).`;
+        } else if (eventType === 'ready') {
+          message = `Заказ #${order.orderNumber}: Заказ готов, забирайте! ул. Ленина, 106/2, Осинники`;
+        } else if (eventType === 'cancelled') {
+          message = `Заказ #${order.orderNumber} отменён. Если это ошибка — оформите заказ заново или позвоните на точку.`;
+        }
 
-      if (message) {
-        await sendDirectMessengerText(order.platform, order.platformUserId, message);
-      }
+        if (message) {
+          await sendDirectMessengerText(order.platform, order.platformUserId, message);
+        }
+      });
+    },
+
+    async notifyAdminsEvent(text) {
+      return enqueue(async () => {
+        const staff = await db.listStaffRecipients();
+        const admins = staff.filter((m) => m.role === 'admin');
+        if (admins.length === 0) return { sentCount: 0 };
+
+        const results = await Promise.all(
+          admins.map((admin) => sendDirectMessengerText(admin.platform, admin.platformUserId, text)),
+        );
+        return { sentCount: results.filter(Boolean).length };
+      });
+    },
+
+    async notifyLowStockAlerts(alerts = []) {
+      if (!Array.isArray(alerts) || alerts.length === 0) return { sentCount: 0 };
+      const lines = [
+        '⚠️ Низкий остаток на складе «Любо-Шаурма»:',
+        ...alerts.map(
+          (a) =>
+            `• ${sanitizePlainText(a.name)}: осталось ${a.currentGrams} г (порог ${a.warningGrams} г)`,
+        ),
+        'Пополните запас — повторных предупреждений не будет до пополнения выше порога.',
+      ];
+      return this.notifyAdminsEvent(lines.join('\n'));
     },
 
     async sendReportToAdmins(text) {
+      return this.notifyAdminsEvent(text);
+    },
+
+    async sendDocumentToTelegramAdmins({ filename, buffer, caption = '' }) {
+      if (!config.telegramBotToken) return { sentCount: 0 };
       const staff = await db.listStaffRecipients();
-      const admins = staff.filter((m) => m.role === 'admin');
-      let sentCount = 0;
-      for (const admin of admins) {
-        if (admin.platform === 'telegram' && config.telegramBotToken) {
-          const res = await callTelegram('sendMessage', {
-            chat_id: String(admin.platformUserId),
-            text,
-          });
-          if (res?.message_id) sentCount += 1;
-        } else if (admin.platform === 'max' && config.maxBotToken) {
-          const res = await callMax('POST', `/messages?user_id=${encodeURIComponent(String(admin.platformUserId))}`, {
-            text,
-          });
-          if (res?.message?.body?.mid) sentCount += 1;
-        }
-      }
-      return { sentCount };
+      const tgAdmins = staff.filter((m) => m.platform === 'telegram' && m.role === 'admin');
+      if (tgAdmins.length === 0) return { sentCount: 0 };
+
+      const results = await Promise.all(
+        tgAdmins.map(async (admin) => {
+          const cid = String(admin.platformUserId);
+          if (isBlocked('telegram', cid)) return false;
+          try {
+            const form = new FormData();
+            form.append('chat_id', cid);
+            if (caption) {
+              form.append('caption', truncateText(caption, 1000));
+            }
+            form.append('document', new Blob([buffer]), filename);
+            const res = await fetchFn(
+              `https://api.telegram.org/bot${config.telegramBotToken}/sendDocument`,
+              {
+                method: 'POST',
+                body: form,
+                signal: AbortSignal.timeout(8000),
+              },
+            );
+            const data = await res.json().catch(() => ({}));
+            return Boolean(data?.ok);
+          } catch (error) {
+            logger.error('sendDocument failed:', scrubSecrets(error, secrets));
+            return false;
+          }
+        }),
+      );
+      return { sentCount: results.filter(Boolean).length };
+    },
+
+    async drain(timeoutMs = 3500) {
+      shuttingDown = true;
+      if (queue.length === 0 && activeWorkers === 0) return;
+      await Promise.race([
+        new Promise((resolve) => drainWaiters.push(resolve)),
+        sleep(timeoutMs),
+      ]);
+    },
+
+    getStats() {
+      return {
+        queueDepth: queue.length + activeWorkers,
+        blockedRecipientsCount: blockedRecipients.size,
+        telegramConfigured: Boolean(config.telegramBotToken),
+        maxConfigured: Boolean(config.maxBotToken),
+        ...statusMetrics,
+      };
     },
   };
 }

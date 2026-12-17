@@ -1,10 +1,41 @@
 import { buildCommandsPayload } from '../../../bot/botLogic.mjs';
+import { buildMaxCommandsPayload } from '../../../bot/maxLogic.mjs';
+import { resolveEffectiveBotMode } from '../config/env.mjs';
+import { scrubSecrets } from '../config/secrets.mjs';
 
 /**
  * Starts Telegram and MAX bot webhook registration or long-polling loops cleanly inside the backend process.
  */
 export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch }) {
   let stopped = false;
+  const effectiveMode = resolveEffectiveBotMode(config);
+
+  const botStatus = {
+    configuredMode: config.botMode,
+    effectiveMode,
+    telegram: {
+      configured: Boolean(config.telegramBotToken),
+      connected: false,
+      mode: config.telegramBotToken ? effectiveMode : 'disabled',
+      username: '',
+      lastOkAt: null,
+      lastError: null,
+    },
+    max: {
+      configured: Boolean(config.maxBotToken),
+      connected: false,
+      mode: config.maxBotToken ? effectiveMode : 'disabled',
+      username: '',
+      lastOkAt: null,
+      lastError: null,
+    },
+  };
+
+  if (config.botMode === 'webhook' && effectiveMode !== 'webhook') {
+    console.warn(
+      `BOT_MODE=webhook requested, but valid HTTPS APP_URL/PUBLIC_URL is missing — falling back to "${effectiveMode}"`,
+    );
+  }
 
   async function tgCall(method, body) {
     let lastErr;
@@ -14,19 +45,23 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
+          signal: AbortSignal.timeout(30_000),
         });
         const data = await res.json();
         if (!data.ok) {
           throw new Error(`Telegram ${method}: ${data.description || 'unknown error'}`);
         }
+        botStatus.telegram.lastOkAt = new Date().toISOString();
+        botStatus.telegram.lastError = null;
         return data.result;
       } catch (err) {
         lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = scrubSecrets(err);
         if (attempt === 0 && !stopped && !msg.startsWith('Telegram ')) {
           await new Promise((r) => setTimeout(r, 350));
           continue;
         }
+        botStatus.telegram.lastError = msg;
         throw err;
       }
     }
@@ -41,12 +76,16 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30_000),
     });
     const text = await res.text();
     const parsed = text ? JSON.parse(text) : null;
     if (!res.ok) {
-      throw new Error(`MAX ${method} ${pathAndQuery} (${res.status})`);
+      botStatus.max.lastError = `MAX ${method} ${pathAndQuery} (${res.status})`;
+      throw new Error(botStatus.max.lastError);
     }
+    botStatus.max.lastOkAt = new Date().toISOString();
+    botStatus.max.lastError = null;
     return parsed;
   }
 
@@ -55,20 +94,24 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
     while (!stopped) {
       try {
         const me = await tgCall('getMe', {});
+        botStatus.telegram.username = me?.username || '';
         await tgCall('setMyCommands', buildCommandsPayload());
-        // Keep the global default button as 'default' so first-time users see only Start before /start.
         await tgCall('setChatMenuButton', { menu_button: { type: 'default' } });
 
-        if (config.botMode === 'webhook' && config.publicUrl) {
+        if (effectiveMode === 'webhook' && config.publicUrl) {
+          const webhookUrl = `${config.publicUrl}/api/webhooks/telegram/${config.telegramWebhookSecret}`;
           await tgCall('setWebhook', {
-            url: `${config.publicUrl}/api/webhooks/telegram/${config.botWebhookSecret}`,
+            url: webhookUrl,
+            secret_token: config.telegramWebhookSecret,
             allowed_updates: ['message', 'callback_query'],
           });
-          console.log(`Telegram bot webhook configured: @${me.username}`);
+          botStatus.telegram.connected = true;
+          console.log(`Telegram bot webhook configured: @${me.username} -> ${config.publicUrl}/api/webhooks/telegram/[SECRET]`);
           return;
         }
 
         await tgCall('deleteWebhook', { drop_pending_updates: false });
+        botStatus.telegram.connected = true;
         console.log(`Telegram bot polling active: @${me.username} -> ${config.miniAppUrl}`);
 
         let offset = 0;
@@ -85,14 +128,17 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
             }
           } catch (pollErr) {
             if (!stopped) {
-              console.error('Telegram poll error:', pollErr instanceof Error ? pollErr.message : String(pollErr));
+              botStatus.telegram.connected = false;
+              console.error('Telegram poll error:', scrubSecrets(pollErr));
               await new Promise((r) => setTimeout(r, 3000));
             }
           }
         }
       } catch (setupErr) {
+        botStatus.telegram.connected = false;
+        botStatus.telegram.lastError = scrubSecrets(setupErr);
         if (!stopped) {
-          console.error('Telegram setup retry in 3s:', setupErr instanceof Error ? setupErr.message : String(setupErr));
+          console.error('Telegram setup retry in 3s:', botStatus.telegram.lastError);
           await new Promise((r) => setTimeout(r, 3000));
         }
       }
@@ -106,18 +152,27 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
         const me = await maxCall('GET', '/me');
         const appTarget = config.maxBotUsername || me?.username || config.miniAppUrl;
         const maxTarget = { appTarget, contactId: me?.user_id || null };
+        botStatus.max.username = me?.username || String(me?.user_id || '');
+        try {
+          await maxCall('PATCH', '/me', { commands: buildMaxCommandsPayload() });
+        } catch {
+          // MAX API PATCH /me commands update is optional if already configured in partner console
+        }
 
-        if (config.botMode === 'webhook' && config.publicUrl) {
+        if (effectiveMode === 'webhook' && config.publicUrl) {
+          const webhookUrl = `${config.publicUrl}/api/webhooks/max/${config.maxWebhookSecret}`;
           await maxCall('POST', '/subscriptions', {
-            url: `${config.publicUrl}/api/webhooks/max/${config.botWebhookSecret}`,
+            url: webhookUrl,
             update_types: ['message_created', 'bot_started', 'message_callback'],
-            secret: config.botWebhookSecret,
+            secret: config.maxWebhookSecret,
           });
-          console.log(`MAX bot webhook configured: @${me?.username || me?.user_id}`);
+          botStatus.max.connected = true;
+          console.log(`MAX bot webhook configured: @${botStatus.max.username} -> ${config.publicUrl}/api/webhooks/max/[SECRET]`);
           return;
         }
 
-        console.log(`MAX bot polling active: @${me?.username || me?.user_id} -> ${appTarget}`);
+        botStatus.max.connected = true;
+        console.log(`MAX bot polling active: @${botStatus.max.username} -> ${appTarget}`);
         let marker = null;
         while (!stopped) {
           try {
@@ -135,26 +190,37 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
             }
           } catch (pollErr) {
             if (!stopped) {
-              console.error('MAX poll error:', pollErr instanceof Error ? pollErr.message : String(pollErr));
+              botStatus.max.connected = false;
+              console.error('MAX poll error:', scrubSecrets(pollErr));
               await new Promise((r) => setTimeout(r, 3000));
             }
           }
         }
       } catch (setupErr) {
+        botStatus.max.connected = false;
+        botStatus.max.lastError = scrubSecrets(setupErr);
         if (!stopped) {
-          console.error('MAX setup retry in 5s:', setupErr instanceof Error ? setupErr.message : String(setupErr));
+          console.error('MAX setup retry in 5s:', botStatus.max.lastError);
           await new Promise((r) => setTimeout(r, 5000));
         }
       }
     }
   }
 
-  if (config.botMode !== 'none') {
+  if (effectiveMode !== 'none') {
     void runTelegram();
     void runMax();
   }
 
   return {
+    getStatus() {
+      return {
+        configuredMode: botStatus.configuredMode,
+        effectiveMode: botStatus.effectiveMode,
+        telegram: { ...botStatus.telegram },
+        max: { ...botStatus.max },
+      };
+    },
     stop() {
       stopped = true;
     },

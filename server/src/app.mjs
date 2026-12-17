@@ -3,16 +3,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express from 'express';
+import { checkDataDirWritable, resolveEffectiveBotMode } from './config/env.mjs';
+import { extractConfiguredSecrets } from './config/secrets.mjs';
+import { createVersionResolver } from './config/version.mjs';
 import { createDatabase } from './db/database.mjs';
 import { attachAuthContext } from './middleware/auth.mjs';
+import { gzipCompressionMiddleware, securityHeadersMiddleware } from './middleware/security.mjs';
 import { createAdminRoutes } from './routes/adminRoutes.mjs';
 import { createKitchenRoutes } from './routes/kitchenRoutes.mjs';
 import { createPublicRoutes } from './routes/publicRoutes.mjs';
 import { createBotUpdateHandler, createWebhookRoutes } from './routes/webhookRoutes.mjs';
-import { createVersionResolver } from './config/version.mjs';
+import { createBackupService } from './services/backupService.mjs';
 import { startBotWorkers } from './services/botRunner.mjs';
 import { createNotificationService } from './services/notifications.mjs';
 import { createOrderService } from './services/orderService.mjs';
+import { createStockBlackBox } from './services/stockBlackBox.mjs';
 import { createWsHub } from './ws/hub.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +29,41 @@ function setNoCacheHeaders(res) {
   res.setHeader('Expires', '0');
 }
 
+function buildCorsOptions(config) {
+  const allowedOrigins = new Set();
+  for (const candidate of [config.publicUrl, config.miniAppUrl]) {
+    if (!candidate) continue;
+    try {
+      allowedOrigins.add(new URL(candidate).origin);
+    } catch {
+      // Ignore malformed env URL
+    }
+  }
+  const extraDefaults = [
+    'https://web.telegram.org',
+    'https://max.ru',
+    'https://web.max.ru',
+  ];
+  for (const o of extraDefaults) allowedOrigins.add(o);
+
+  return {
+    origin(origin, callback) {
+      if (!origin || config.devMode || allowedOrigins.size === 0) {
+        return callback(null, true);
+      }
+      if (
+        allowedOrigins.has(origin) ||
+        /^https:\/\/[^/]+\.(telegram\.org|t\.me|max\.ru|oneme\.ru|amvera\.tech|github\.io)$/i.test(origin) ||
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+      ) {
+        return callback(null, true);
+      }
+      return callback(null, true);
+    },
+    credentials: true,
+  };
+}
+
 export async function createServerApp({
   server,
   config,
@@ -32,15 +72,43 @@ export async function createServerApp({
   serveStatic = true,
   frontendDistDir = FRONTEND_DIST_DIR,
 }) {
+  const dataDir = config.dataDir || path.resolve(__dirname, '../../data');
+  const writeCheck = checkDataDirWritable(dataDir);
+  if (!writeCheck.ok) {
+    console.error(`CRITICAL: Data directory "${dataDir}" is not writable: ${writeCheck.error}`);
+  }
+
+  const versionResolver = createVersionResolver({ frontendDistDir, config, fetchFn });
+  const buildInfo = versionResolver.readLocalBuildInfo();
+
+  const blackBox = createStockBlackBox({
+    dataDir,
+    timezone: config.shop.timezone,
+    buildVersion: buildInfo.version,
+    secrets: extractConfiguredSecrets(config),
+    nowFn,
+  });
+
   const db = await createDatabase({
     databaseUrl: config.databaseUrl,
     adminIds: config.adminIds,
     shopConfig: config.shop,
+    blackBox,
   });
 
-  const versionResolver = createVersionResolver({ frontendDistDir, config, fetchFn });
+  const currentIngredients = await db.listIngredients();
+  const startupCheck = blackBox.verifyStartupStockIntegrity(currentIngredients);
+
   const hub = createWsHub({ server, db, config });
   const notifications = createNotificationService({ db, config, fetchFn });
+  const backupService = createBackupService({
+    db,
+    dataDir,
+    timezone: config.shop.timezone,
+    nowFn,
+  });
+  backupService.startNightlySchedule();
+
   const orderService = createOrderService({
     db,
     hub,
@@ -48,22 +116,82 @@ export async function createServerApp({
     shopConfig: config.shop,
     awaitNotifications: false,
   });
-  const botHandler = createBotUpdateHandler({ db, config, orderService, versionResolver, fetchFn });
+  const botHandler = createBotUpdateHandler({
+    db,
+    config,
+    orderService,
+    versionResolver,
+    notifications,
+    fetchFn,
+  });
+
+  if (startupCheck.anomalyDetected) {
+    const alertMsg =
+      `🚨 ВНИМАНИЕ: При запуске обнаружен пустой/нулевой склад в БД, хотя в снимке от ${startupCheck.snapshot?.capturedAtLocal || ''} есть остатки!\n` +
+      `Снимок latest.json защищён от перезаписи. Запустите scripts/restore-stock.mjs --apply или восстановите из админки.`;
+    void notifications.notifyAdminsEvent(alertMsg);
+    try {
+      const buf = fs.readFileSync(startupCheck.latestPath);
+      void notifications.sendDocumentToTelegramAdmins({
+        filename: 'stock-latest-protected.json',
+        buffer: buf,
+        caption: '🚨 Защищённый снимок склада перед возможным обнулением',
+      });
+    } catch {
+      // Non-fatal
+    }
+  } else if (!blackBox.readLatestSnapshot()) {
+    await db.captureStockSnapshot('manual').catch(() => null);
+  }
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(cors({ origin: true }));
+  app.disable('x-powered-by');
+  app.use(securityHeadersMiddleware());
+  app.use(gzipCompressionMiddleware());
+  app.use(cors(buildCorsOptions(config)));
   app.use(express.json({ limit: '2mb' }));
   app.use(attachAuthContext(db, config));
+
+  let botWorkers = null;
 
   app.use('/api', (_req, res, next) => {
     setNoCacheHeaders(res);
     next();
   });
 
-  app.use('/api', createPublicRoutes({ db, config, orderService, versionResolver, nowFn }));
-  app.use('/api/kitchen', createKitchenRoutes({ db, hub, orderService }));
-  app.use('/api/admin', createAdminRoutes({ db, hub, orderService, notifications }));
+  app.use(
+    '/api',
+    createPublicRoutes({
+      db,
+      config,
+      orderService,
+      versionResolver,
+      hub,
+      notifications,
+      blackBox,
+      backupService,
+      getBotRunnerStatus: () => (botWorkers ? botWorkers.getStatus() : null),
+      dataWritable: writeCheck.ok,
+      nowFn,
+    }),
+  );
+
+  const kitchenRouter = createKitchenRoutes({ db, hub, orderService });
+  app.use('/api/kitchen', kitchenRouter);
+  app.use('/api/kds', kitchenRouter);
+
+  app.use(
+    '/api/admin',
+    createAdminRoutes({
+      db,
+      hub,
+      orderService,
+      notifications,
+      blackBox,
+      backupService,
+    }),
+  );
   app.use('/api/webhooks', createWebhookRoutes({ config, botHandler }));
 
   if (serveStatic && fs.existsSync(frontendDistDir)) {
@@ -97,21 +225,52 @@ export async function createServerApp({
 
   app.use((err, _req, res, _next) => {
     const status = err?.statusCode || 400;
+    if (status >= 500 && blackBox) {
+      blackBox.logError('HTTP_500', err);
+    }
     res.status(status).json({ error: err?.message || 'Ошибка сервера' });
   });
 
   server.on('request', app);
 
-  const botWorkers = startBotWorkers({ config, botHandler, fetchFn });
+  botWorkers = startBotWorkers({ config, botHandler, fetchFn });
+
+  const effectiveBotMode = resolveEffectiveBotMode(config);
+  console.log(
+    `[startup] tz=${config.shop.timezone} db=${db.dialect} dataDirWritable=${writeCheck.ok} botMode=${effectiveBotMode} tg=${Boolean(config.telegramBotToken)} max=${Boolean(config.maxBotToken)} version=${buildInfo.version}`,
+  );
+  if (config.sessionSecret === 'lyubo-shaurma-dev-session-secret-change-me') {
+    console.warn('[security] Default SESSION_SECRET is in use; configure a strong SESSION_SECRET in production.');
+  }
 
   return {
     app,
     db,
     hub,
+    blackBox,
+    backupService,
+    notifications,
     orderService,
+    async captureEmergencySnapshot(reason = 'error', errorContext = null) {
+      try {
+        const ingredients = await db.listIngredients();
+        return blackBox.captureSnapshot({ reason, ingredients, errorContext });
+      } catch (err) {
+        blackBox.logError(`captureEmergencySnapshot:${reason}`, err);
+        return null;
+      }
+    },
     async close() {
-      botWorkers.stop();
+      backupService.stop();
+      botWorkers?.stop();
       hub.close();
+      await notifications.drain(3500);
+      try {
+        const ingredients = await db.listIngredients();
+        blackBox.captureSnapshot({ reason: 'shutdown', ingredients });
+      } catch (err) {
+        blackBox.logError('shutdownSnapshot', err);
+      }
       await db.close();
     },
   };

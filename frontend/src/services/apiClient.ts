@@ -3,16 +3,20 @@ import type {
   AddonRecipeRow,
   AuthUser,
   BackendOrder,
+  BlackBoxStatusResponse,
   DrinkItem,
   EveningReport,
   IngredientStock,
   KitchenRecipesResponse,
   KitchenStockSummary,
   MenuRecipeRow,
+  PaymentMethod,
   ReadyTimeMinutes,
   ShawarmaItem,
+  ShiftStatusResponse,
   ShopSchedule,
   ShopSettings,
+  StaffLinkCodeResponse,
   StaffMember,
 } from '../types/menu';
 import type { PlatformAuthPayload } from '../utils/platformBridge';
@@ -83,10 +87,11 @@ async function waitMs(ms: number): Promise<void> {
   await new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 }
 
-class HttpStatusError extends Error {
+export class HttpStatusError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly data?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'HttpStatusError';
@@ -125,7 +130,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
           await waitMs(350 * (attempt + 1));
           continue;
         }
-        throw new HttpStatusError(data?.error || `Ошибка запроса (${res.status})`, res.status);
+        throw new HttpStatusError(data?.error || `Ошибка запроса (${res.status})`, res.status, data);
       }
       return data as T;
     } catch (error) {
@@ -191,8 +196,10 @@ export const apiClient = {
   createOrder: (body: {
     phone: string;
     fulfillment: 'pickup' | 'dine_in';
+    paymentMethod?: PaymentMethod;
     requestedWaitMinutes: ReadyTimeMinutes;
     comment: string;
+    idempotencyKey?: string;
     items: Array<{
       kind: 'shawarma' | 'drink';
       itemId: string;
@@ -201,10 +208,25 @@ export const apiClient = {
       removedIngredients: string[];
     }>;
   }) =>
-    apiRequest<{ order: BackendOrder }>('/api/orders', {
+    apiRequest<{ order: BackendOrder; deduplicated?: boolean }>('/api/orders', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  reportClientError: (payload: {
+    message: string;
+    source?: string;
+    stack?: string;
+    version?: string;
+    platform?: string;
+  }) => {
+    const base = resolveApiBaseUrl();
+    void fetch(`${base}/api/client-error`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => undefined);
+  },
 
   getKitchenOrders: (status = 'active') =>
     apiRequest<{ orders: BackendOrder[] }>(`/api/kitchen/orders?status=${encodeURIComponent(status)}`),
@@ -224,8 +246,10 @@ export const apiClient = {
   createWindowOrder: (body: {
     customerName?: string;
     fulfillment: 'pickup' | 'dine_in';
+    paymentMethod?: PaymentMethod;
     requestedWaitMinutes: ReadyTimeMinutes;
     comment: string;
+    idempotencyKey?: string;
     items: Array<{
       kind: 'shawarma' | 'drink';
       itemId: string;
@@ -248,14 +272,17 @@ export const apiClient = {
       body: JSON.stringify({ extraMinutes }),
     }),
 
-  readyOrder: (orderId: number) =>
+  readyOrder: (orderId: number, paymentMethod?: PaymentMethod) =>
     apiRequest<{ order: BackendOrder; inventoryDeductedNow: boolean }>(
       `/api/kitchen/orders/${orderId}/ready`,
-      { method: 'POST' },
+      { method: 'POST', body: JSON.stringify(paymentMethod ? { paymentMethod } : {}) },
     ),
 
-  cancelOrder: (orderId: number) =>
-    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/cancel`, { method: 'POST' }),
+  cancelOrder: (orderId: number, stockAction?: 'return' | 'writeoff') =>
+    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(stockAction ? { stockAction } : {}),
+    }),
 
   getKitchenStock: () => apiRequest<KitchenStockSummary>('/api/kitchen/stock'),
 
@@ -276,14 +303,35 @@ export const apiClient = {
   createFakeTestOrder: () =>
     apiRequest<{ order: BackendOrder }>('/api/admin/test-order', { method: 'POST' }),
 
-  getAdminOrders: (params: { status?: string; source?: string; dateFrom?: string; dateTo?: string }) => {
+  getAdminOrders: (params: {
+    status?: string;
+    source?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
     const query = new URLSearchParams();
     if (params.status) query.set('status', params.status);
     if (params.source) query.set('source', params.source);
     if (params.dateFrom) query.set('dateFrom', params.dateFrom);
     if (params.dateTo) query.set('dateTo', params.dateTo);
-    return apiRequest<{ orders: BackendOrder[] }>(`/api/admin/orders?${query.toString()}`);
+    if (params.search) query.set('search', params.search);
+    if (params.limit !== undefined) query.set('limit', String(params.limit));
+    if (params.offset !== undefined) query.set('offset', String(params.offset));
+    return apiRequest<{ orders: BackendOrder[]; total: number; limit: number; offset: number }>(
+      `/api/admin/orders?${query.toString()}`,
+    );
   },
+
+  getShiftStatus: () => apiRequest<ShiftStatusResponse>('/api/admin/shifts/status'),
+
+  closeShift: (body: { force?: boolean; note?: string; closeDate?: string } = {}) =>
+    apiRequest<{ ok: boolean; shiftDate?: string; warning?: string; unfinishedOrders?: ShiftStatusResponse['unfinishedOrders'] }>(
+      '/api/admin/shifts/close',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 
   getEveningReport: (dateFrom?: string, dateTo?: string) => {
     const query = new URLSearchParams();
@@ -321,7 +369,10 @@ export const apiClient = {
       body: JSON.stringify(body),
     }),
 
-  updateIngredientThreshold: (ingredientId: string, body: { warningGrams: number; targetGrams?: number }) =>
+  updateIngredientThreshold: (
+    ingredientId: string,
+    body: { warningGrams: number; targetGrams?: number; costPriceRubPerKg?: number },
+  ) =>
     apiRequest<{ ingredient: IngredientStock }>(`/api/admin/inventory/${encodeURIComponent(ingredientId)}/threshold`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -405,4 +456,71 @@ export const apiClient = {
     apiRequest<{ ok: boolean }>(`/api/admin/staff/${encodeURIComponent(platform)}/${encodeURIComponent(platformUserId)}`, {
       method: 'DELETE',
     }),
+
+  createStaffLinkCode: (body: { role: 'cook' | 'admin'; targetName?: string }) =>
+    apiRequest<StaffLinkCodeResponse>('/api/admin/staff/link-code', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getBlackBoxStatus: () => apiRequest<BlackBoxStatusResponse>('/api/admin/blackbox'),
+
+  createManualSnapshot: () =>
+    apiRequest<{ ok: boolean; fileName: string; capturedAtLocal: string }>('/api/admin/blackbox/snapshot', {
+      method: 'POST',
+    }),
+
+  sendBlackBoxToTelegram: () =>
+    apiRequest<{ ok: boolean; sentCount: number }>('/api/admin/blackbox/send-telegram', {
+      method: 'POST',
+    }),
+
+  restoreBlackBoxSnapshot: (body: { fileName?: string; dryRun: boolean; confirm?: string }) =>
+    apiRequest<{
+      dryRun: boolean;
+      fileName: string;
+      capturedAtLocal?: string;
+      reason?: string;
+      preview?: Array<{ id: string; name: string; beforeGrams: number; afterGrams: number; deltaGrams: number }>;
+      applied?: Array<{ id: string; name: string; beforeGrams: number; afterGrams: number; deltaGrams: number }>;
+    }>('/api/admin/blackbox/restore', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  createBackup: () =>
+    apiRequest<{ ok: boolean; fileName: string; sizeBytes: number; createdAt: string }>('/api/admin/backups/create', {
+      method: 'POST',
+    }),
+
+  sendBackupToTelegram: () =>
+    apiRequest<{ ok: boolean; sentCount: number; fileName: string }>('/api/admin/backups/send-telegram', {
+      method: 'POST',
+    }),
+
+  runCleanStart: () =>
+    apiRequest<{ ok: boolean; shiftDate: string; backupFileName?: string | null }>('/api/admin/clean-start', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: 'CLEAN_START' }),
+    }),
+
+  downloadAuthorizedFile: async (path: string, fallbackName: string) => {
+    const base = resolveApiBaseUrl();
+    const token = getStoredSessionToken();
+    const res = await fetch(`${base}${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new Error(`Ошибка скачивания (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fallbackName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
 };

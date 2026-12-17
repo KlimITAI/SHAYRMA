@@ -2,9 +2,9 @@ import { WebSocketServer } from 'ws';
 import { verifySessionToken } from '../auth/session.mjs';
 
 /**
- * Real-time WebSocket hub with per-user and staff-only room isolation.
+ * Real-time WebSocket hub with per-user and staff-only room isolation plus proxy keepalive ping/pong.
  */
-export function createWsHub({ server, db, config }) {
+export function createWsHub({ server, db, config, heartbeatMs = 25000 }) {
   const wss = new WebSocketServer({ server, path: '/ws' });
   const clients = new Set();
 
@@ -28,10 +28,18 @@ export function createWsHub({ server, db, config }) {
         }
       }
 
-      const clientMeta = { ws, user: authUser };
+      const clientMeta = { ws, user: authUser, isAlive: true };
       clients.add(clientMeta);
 
+      ws.on('pong', () => {
+        clientMeta.isAlive = true;
+      });
+
       ws.on('close', () => {
+        clients.delete(clientMeta);
+      });
+
+      ws.on('error', () => {
         clients.delete(clientMeta);
       });
 
@@ -43,6 +51,27 @@ export function createWsHub({ server, db, config }) {
       ws.close();
     }
   });
+
+  const heartbeatTimer = setInterval(() => {
+    for (const client of clients) {
+      if (client.ws.readyState !== 1) {
+        clients.delete(client);
+        continue;
+      }
+      if (client.isAlive === false) {
+        clients.delete(client);
+        client.ws.terminate();
+        continue;
+      }
+      client.isAlive = false;
+      try {
+        client.ws.ping();
+      } catch {
+        clients.delete(client);
+      }
+    }
+  }, heartbeatMs);
+  if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
 
   return {
     broadcastAll(event, payload) {
@@ -71,7 +100,31 @@ export function createWsHub({ server, db, config }) {
       }
     },
 
+    getStats() {
+      let kdsClients = 0;
+      for (const client of clients) {
+        if (client.ws.readyState !== 1) continue;
+        const role = client.user?.role;
+        if (role === 'cook' || role === 'admin') {
+          kdsClients += 1;
+        }
+      }
+      return {
+        totalClients: clients.size,
+        kdsClients,
+      };
+    },
+
     close() {
+      clearInterval(heartbeatTimer);
+      for (const client of clients) {
+        try {
+          client.ws.close(1001, 'Server shutting down');
+        } catch {
+          // Ignore close errors
+        }
+      }
+      clients.clear();
       wss.close();
     },
   };

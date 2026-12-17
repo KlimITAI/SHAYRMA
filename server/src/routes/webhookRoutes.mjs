@@ -8,6 +8,10 @@ import {
   buildWelcomePayload,
 } from '../../../bot/botLogic.mjs';
 import { buildMaxWelcomePayload, extractMaxReplyTarget } from '../../../bot/maxLogic.mjs';
+import { scrubSecrets } from '../config/secrets.mjs';
+
+const DEDUP_TTL_MS = 10 * 60_000;
+const DEDUP_MAX_SIZE = 5000;
 
 function timingSafeSecretEqual(a, b) {
   const ha = crypto.createHash('sha256').update(String(a || '')).digest();
@@ -15,19 +19,71 @@ function timingSafeSecretEqual(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
+function parseBotCommand(rawText = '') {
+  const text = String(rawText || '').trim();
+  if (!text) return { command: '', arg: '' };
+  const [rawCmd, ...rest] = text.split(/\s+/);
+  const cmd = rawCmd.toLowerCase().split('@')[0];
+  return { command: cmd, arg: rest.join(' ').trim() };
+}
+
+export function createWebhookDeduplicator(ttlMs = DEDUP_TTL_MS, maxSize = DEDUP_MAX_SIZE) {
+  const seen = new Map();
+
+  function sweep(now) {
+    for (const [key, expiresAt] of seen) {
+      if (expiresAt <= now) {
+        seen.delete(key);
+      }
+    }
+    if (seen.size > maxSize) {
+      const overflow = seen.size - maxSize;
+      let removed = 0;
+      for (const k of seen.keys()) {
+        seen.delete(k);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
+  }
+
+  return {
+    isDuplicate(key) {
+      if (!key) return false;
+      const now = Date.now();
+      const existing = seen.get(key);
+      if (existing && existing > now) {
+        return true;
+      }
+      seen.set(key, now + ttlMs);
+      if (seen.size > Math.floor(maxSize * 0.8)) {
+        sweep(now);
+      }
+      return false;
+    },
+    size() {
+      return seen.size;
+    },
+  };
+}
+
 export function createBotUpdateHandler({
   db,
   config,
   orderService,
   versionResolver = null,
+  notifications = null,
   fetchFn = globalThis.fetch,
 }) {
   const fallbackVersionTag = String(config?.buildTimestamp || Date.now());
+  const dedup = createWebhookDeduplicator();
+
   async function getCurrentVersionTag() {
     if (!versionResolver) return fallbackVersionTag;
     const info = await versionResolver.getActiveVersionInfo().catch(() => null);
     return info?.buildTimestamp || fallbackVersionTag;
   }
+
   async function sendTelegram(method, body) {
     if (!config.telegramBotToken) return;
     try {
@@ -35,9 +91,10 @@ export function createBotUpdateHandler({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(4500),
       });
     } catch (err) {
-      console.error(`Telegram webhook call ${method} failed:`, err instanceof Error ? err.message : String(err));
+      console.error(`Telegram webhook call ${method} failed:`, scrubSecrets(err));
     }
   }
 
@@ -52,14 +109,15 @@ export function createBotUpdateHandler({
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(4500),
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        console.error(`MAX API ${method} ${pathAndQuery} -> ${res.status}: ${errText}`);
+        console.error(`MAX API ${method} ${pathAndQuery} -> ${res.status}: ${scrubSecrets(errText)}`);
       }
       return { ok: Boolean(res.ok), status: Number(res.status || 0) };
     } catch (err) {
-      console.error(`MAX webhook call ${method} failed:`, err instanceof Error ? err.message : String(err));
+      console.error(`MAX webhook call ${method} failed:`, scrubSecrets(err));
       return { ok: false, status: 0 };
     }
   }
@@ -79,36 +137,121 @@ export function createBotUpdateHandler({
       return { ok: false, reason: 'forbidden' };
     }
 
-    if (action === 'accept') await orderService.acceptOrder(orderId);
-    else if (action === 'delay') await orderService.delayOrder(orderId, 15);
-    else if (action === 'ready') await orderService.markOrderReady(orderId);
-    else if (action === 'cancel') await orderService.cancelOrder(orderId);
-    return { ok: true };
+    try {
+      if (action === 'accept') await orderService.acceptOrder(orderId);
+      else if (action === 'delay') await orderService.delayOrder(orderId, 15);
+      else if (action === 'ready') await orderService.markOrderReady(orderId);
+      else if (action === 'cancel') await orderService.cancelOrder(orderId);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err instanceof Error ? err.message : 'Ошибка действия' };
+    }
+  }
+
+  async function handleTextCommand({ platform, platformUserId, firstName, username, text }) {
+    const { command, arg } = parseBotCommand(text);
+
+    if (command === '/id' || command === 'id') {
+      return `Ваш ID для «Любо-Шаурма» (${platform}): ${platformUserId}\nСкопируйте и вставьте в админку или используйте код привязки /link КОД.`;
+    }
+
+    const linkCode =
+      command === '/link'
+        ? arg
+        : command === '/start' && arg.toLowerCase().startsWith('link_')
+          ? arg.slice(5)
+          : '';
+
+    if (linkCode) {
+      const res = await db.redeemStaffLinkCode({
+        code: linkCode,
+        platform,
+        platformUserId,
+        firstName,
+        username,
+      });
+      if (!res.ok) {
+        return `Не удалось привязать профиль: ${res.error}`;
+      }
+      const roleLabel = res.user.role === 'admin' ? 'Администратор' : 'Повар';
+      return `Профиль успешно привязан!\nПлатформа: ${platform} (ID ${platformUserId})\nРоль: ${roleLabel}\nУведомления о заказах и сменах теперь будут приходить сюда.`;
+    }
+
+    return null;
+  }
+
+  function buildTelegramKey(update) {
+    if (update?.update_id !== undefined && update?.update_id !== null) {
+      return `tg:${update.update_id}`;
+    }
+    return '';
+  }
+
+  function buildMaxKey(update) {
+    if (!update || typeof update !== 'object') return '';
+    const mid = update.message?.body?.mid;
+    const cbId = update.callback?.callback_id;
+    const uid = update.user?.user_id || update.message?.sender?.user_id || '';
+    const ts = update.timestamp || update.message?.timestamp || '';
+    if (cbId) return `max:cb:${cbId}`;
+    if (mid) return `max:msg:${mid}`;
+    if (update.update_type === 'bot_started' && uid && ts) return `max:start:${uid}:${ts}`;
+    return '';
   }
 
   return {
     async handleTelegramUpdate(update) {
       if (!update || typeof update !== 'object') return;
+      const dedupKey = buildTelegramKey(update);
+      if (dedup.isDuplicate(dedupKey)) return;
+
       if (update.callback_query) {
         const cq = update.callback_query;
         const result = await executeStaffAction('telegram', cq.from?.id, cq.data);
         await sendTelegram('answerCallbackQuery', {
           callback_query_id: cq.id,
-          text: result.ok ? 'Готово' : 'Нет прав для управления заказом',
+          text: result.ok
+            ? 'Готово'
+            : result.reason === 'forbidden'
+              ? 'Нет прав для управления заказом'
+              : result.reason,
           show_alert: !result.ok,
         });
         return;
       }
 
       if (update.message?.chat?.id) {
+        const fromId = String(update.message.from?.id || update.message.chat.id);
+        const firstName = update.message.from?.first_name || 'Гость';
+        const username = update.message.from?.username || '';
+        notifications?.clearBlockedRecipient('telegram', fromId);
+
         if (update.message.from?.id) {
           await db.upsertPlatformUser({
             platform: 'telegram',
-            platformUserId: String(update.message.from.id),
-            firstName: update.message.from.first_name || 'Гость',
-            username: update.message.from.username || '',
+            platformUserId: fromId,
+            firstName,
+            username,
           });
         }
+
+        const commandReply = await handleTextCommand({
+          platform: 'telegram',
+          platformUserId: fromId,
+          firstName,
+          username,
+          text: update.message.text || '',
+        });
+        if (commandReply) {
+          await sendTelegram('sendMessage', {
+            chat_id: update.message.chat.id,
+            text: commandReply,
+          });
+          if (!String(update.message.text || '').trim().toLowerCase().startsWith('/start')) {
+            return;
+          }
+        }
+
         const versionTag = await getCurrentVersionTag();
         await sendTelegram('sendMessage', buildWelcomePayload(update.message.chat.id, config.miniAppUrl, versionTag));
         await sendTelegram('setChatMenuButton', {
@@ -120,12 +263,19 @@ export function createBotUpdateHandler({
 
     async handleMaxUpdate(update, maxTarget) {
       if (!update || typeof update !== 'object') return;
+      const dedupKey = buildMaxKey(update);
+      if (dedup.isDuplicate(dedupKey)) return;
+
       if (update.update_type === 'message_callback') {
         const cb = update.callback;
         const result = await executeStaffAction('max', cb?.user?.user_id, cb?.payload);
         if (cb?.callback_id) {
           await sendMax('POST', `/answers?callback_id=${encodeURIComponent(String(cb.callback_id))}`, {
-            notification: result.ok ? 'Готово' : 'Нет прав для управления заказом',
+            notification: result.ok
+              ? 'Готово'
+              : result.reason === 'forbidden'
+                ? 'Нет прав для управления заказом'
+                : result.reason,
           });
         }
         return;
@@ -134,17 +284,39 @@ export function createBotUpdateHandler({
       const target = extractMaxReplyTarget(update);
       if (!target) return;
       const userObj = update.user || update.message?.sender;
+      const userId = String(userObj?.user_id || target.userId || target.chatId);
+      const firstName = userObj?.name || userObj?.first_name || 'Гость';
+      const username = userObj?.username || '';
+      notifications?.clearBlockedRecipient('max', userId);
+
       if (userObj?.user_id) {
         await db.upsertPlatformUser({
           platform: 'max',
           platformUserId: String(userObj.user_id),
-          firstName: userObj.name || userObj.first_name || 'Гость',
-          username: userObj.username || '',
+          firstName,
+          username,
         });
       }
+
       const query = target.userId
         ? `user_id=${encodeURIComponent(String(target.userId))}`
         : `chat_id=${encodeURIComponent(String(target.chatId))}`;
+
+      const msgText = update.message?.body?.text || '';
+      const commandReply = await handleTextCommand({
+        platform: 'max',
+        platformUserId: userId,
+        firstName,
+        username,
+        text: msgText,
+      });
+      if (commandReply) {
+        await sendMax('POST', `/messages?${query}`, { text: commandReply });
+        if (!String(msgText).trim().toLowerCase().startsWith('/start')) {
+          return;
+        }
+      }
+
       const versionTag = await getCurrentVersionTag();
       const appTarget =
         typeof maxTarget === 'string'
@@ -175,26 +347,62 @@ export function createBotUpdateHandler({
         console.log(`MAX fallback link_status=${linkRes.status}`);
       }
     },
+
+    getDedupCacheSize() {
+      return dedup.size();
+    },
   };
 }
 
 export function createWebhookRoutes({ config, botHandler }) {
   const router = Router();
 
-  router.post('/telegram/:secret', async (req, res) => {
-    if (!timingSafeSecretEqual(req.params.secret, config.botWebhookSecret)) {
+  router.post('/telegram/:secret', (req, res) => {
+    const headerSecret = req.get('x-telegram-bot-api-secret-token');
+    const urlSecretValid = timingSafeSecretEqual(req.params.secret, config.telegramWebhookSecret);
+    const legacyUrlValid = timingSafeSecretEqual(req.params.secret, config.botWebhookSecret);
+    if (!urlSecretValid && !legacyUrlValid) {
       return res.status(403).json({ error: 'Invalid webhook secret' });
     }
-    await botHandler.handleTelegramUpdate(req.body);
-    return res.json({ ok: true });
+    if (
+      headerSecret !== undefined &&
+      !timingSafeSecretEqual(headerSecret, config.telegramWebhookSecret) &&
+      !timingSafeSecretEqual(headerSecret, config.botWebhookSecret)
+    ) {
+      return res.status(403).json({ error: 'Invalid Telegram secret header' });
+    }
+
+    res.json({ ok: true });
+    setImmediate(() => {
+      void botHandler.handleTelegramUpdate(req.body).catch((err) => {
+        console.error('Background Telegram webhook error:', scrubSecrets(err));
+      });
+    });
+    return undefined;
   });
 
-  router.post('/max/:secret', async (req, res) => {
-    if (!timingSafeSecretEqual(req.params.secret, config.botWebhookSecret)) {
+  router.post('/max/:secret', (req, res) => {
+    const headerSecret = req.get('x-max-bot-api-secret');
+    const urlSecretValid = timingSafeSecretEqual(req.params.secret, config.maxWebhookSecret);
+    const legacyUrlValid = timingSafeSecretEqual(req.params.secret, config.botWebhookSecret);
+    if (!urlSecretValid && !legacyUrlValid) {
       return res.status(403).json({ error: 'Invalid webhook secret' });
     }
-    await botHandler.handleMaxUpdate(req.body, config.maxBotUsername);
-    return res.json({ ok: true });
+    if (
+      headerSecret !== undefined &&
+      !timingSafeSecretEqual(headerSecret, config.maxWebhookSecret) &&
+      !timingSafeSecretEqual(headerSecret, config.botWebhookSecret)
+    ) {
+      return res.status(403).json({ error: 'Invalid MAX secret header' });
+    }
+
+    res.json({ ok: true });
+    setImmediate(() => {
+      void botHandler.handleMaxUpdate(req.body, config.maxBotUsername).catch((err) => {
+        console.error('Background MAX webhook error:', scrubSecrets(err));
+      });
+    });
+    return undefined;
   });
 
   return router;

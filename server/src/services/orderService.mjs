@@ -39,9 +39,11 @@ export function createOrderService({
       customerName = '',
       phone = '',
       fulfillment = 'pickup',
+      paymentMethod = 'cash',
       requestedWaitMinutes,
       comment = '',
       items = [],
+      idempotencyKey = null,
       now = new Date(),
     }) {
       const schedule = getShopScheduleState(now, shopConfig);
@@ -70,14 +72,22 @@ export function createOrderService({
         customerName,
         phone,
         fulfillment,
+        paymentMethod,
         requestedWaitMinutes: waitMinutes,
         comment,
         items,
+        idempotencyKey,
       });
 
-      broadcastOrderUpdate(order, 'order:created');
-      await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
-      return (await db.getOrderById(order.id)) || order;
+      if (!order.deduplicated) {
+        broadcastOrderUpdate(order, 'order:created');
+        await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
+      }
+      const hydrated = (await db.getOrderById(order.id)) || order;
+      if (order.deduplicated) {
+        hydrated.deduplicated = true;
+      }
+      return hydrated;
     },
 
     async placeWindowOrder({
@@ -85,9 +95,11 @@ export function createOrderService({
       customerName = 'Окно',
       phone = '',
       fulfillment = 'pickup',
+      paymentMethod = 'cash',
       requestedWaitMinutes,
       comment = '',
       items = [],
+      idempotencyKey = null,
     }) {
       const settings = await db.getShopSettings();
       const waitMinutes = [15, 30, 45].includes(Number(requestedWaitMinutes))
@@ -102,14 +114,22 @@ export function createOrderService({
         customerName: customerName || 'Гость у окна',
         phone,
         fulfillment,
+        paymentMethod,
         requestedWaitMinutes: waitMinutes,
         comment,
         items,
+        idempotencyKey,
       });
 
-      hub.broadcastToStaff('order:created', { order });
-      await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
-      return (await db.getOrderById(order.id)) || order;
+      if (!order.deduplicated) {
+        hub.broadcastToStaff('order:created', { order });
+        await dispatchNotifications(() => notifications.notifyNewOrderToStaff(order));
+      }
+      const hydrated = (await db.getOrderById(order.id)) || order;
+      if (order.deduplicated) {
+        hydrated.deduplicated = true;
+      }
+      return hydrated;
     },
 
     async createFakeTestOrder(actorUser) {
@@ -181,8 +201,8 @@ export function createOrderService({
       return order;
     },
 
-    async markOrderReady(orderId) {
-      const result = await db.markOrderReady(orderId);
+    async markOrderReady(orderId, options = {}) {
+      const result = await db.markOrderReady(orderId, options);
       broadcastOrderUpdate(result.order, 'order:updated');
       if (result.inventoryDeductedNow) {
         hub.broadcastToStaff('inventory:updated', { orderId: result.order.id });
@@ -191,14 +211,20 @@ export function createOrderService({
         Promise.allSettled([
           notifications.notifyCustomerStatus(result.order, 'ready'),
           notifications.syncStaffOrderMessages(result.order),
+          ...(result.triggeredLowStockAlerts?.length > 0 && notifications.notifyLowStockAlerts
+            ? [notifications.notifyLowStockAlerts(result.triggeredLowStockAlerts)]
+            : []),
         ]),
       );
       return result;
     },
 
-    async cancelOrder(orderId) {
-      const order = await db.cancelOrder(orderId);
+    async cancelOrder(orderId, options = {}) {
+      const order = await db.cancelOrder(orderId, options);
       broadcastOrderUpdate(order, 'order:updated');
+      if (order.cancelStockAction === 'return' || order.cancelStockAction === 'writeoff') {
+        hub.broadcastToStaff('inventory:updated', { orderId: order.id, mode: order.cancelStockAction });
+      }
       await dispatchNotifications(() =>
         Promise.allSettled([
           notifications.notifyCustomerStatus(order, 'cancelled'),

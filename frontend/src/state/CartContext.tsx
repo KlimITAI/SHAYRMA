@@ -5,6 +5,7 @@ import type {
   CartShawarmaLine,
   DrinkItem,
   FulfillmentMethod,
+  PaymentMethod,
   ReadyTimeMinutes,
   ShawarmaItem,
   SubmittedOrder,
@@ -16,13 +17,22 @@ import {
   type CartSummary,
 } from '../utils/menuLogic';
 
+function makeCheckoutKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `ord-${crypto.randomUUID()}`;
+  }
+  return `ord-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
 interface CartState {
   shawarmaLines: CartShawarmaLine[];
   drinkLines: CartDrinkLine[];
   phone: string;
   comment: string;
   fulfillment: FulfillmentMethod;
+  paymentMethod: PaymentMethod;
   readyMinutes: ReadyTimeMinutes;
+  checkoutIdempotencyKey: string;
   submittedOrder: SubmittedOrder | null;
 }
 
@@ -38,6 +48,7 @@ interface CartActions {
   setPhone: (phone: string) => void;
   setComment: (comment: string) => void;
   setFulfillment: (method: FulfillmentMethod) => void;
+  setPaymentMethod: (method: PaymentMethod) => void;
   setReadyMinutes: (minutes: ReadyTimeMinutes) => void;
   completeOrderSubmission: (serverOrder?: {
     orderNumber: number;
@@ -67,16 +78,22 @@ export function CartProvider({
 }) {
   const [shawarmaLines, setShawarmaLines] = useState<CartShawarmaLine[]>([]);
   const [drinkLines, setDrinkLines] = useState<CartDrinkLine[]>([]);
-  const [phone, setPhone] = useState('');
-  const [comment, setComment] = useState('');
-  const [fulfillment, setFulfillment] = useState<FulfillmentMethod>('pickup');
-  const [readyMinutes, setReadyMinutes] = useState<ReadyTimeMinutes>(defaultWaitMinutes);
+  const [phone, setPhoneState] = useState('');
+  const [comment, setCommentState] = useState('');
+  const [fulfillment, setFulfillmentState] = useState<FulfillmentMethod>('pickup');
+  const [paymentMethod, setPaymentMethodState] = useState<PaymentMethod>('cash');
+  const [readyMinutes, setReadyMinutesState] = useState<ReadyTimeMinutes>(defaultWaitMinutes);
+  const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState<string>(() => makeCheckoutKey());
   const [submittedOrder, setSubmittedOrder] = useState<SubmittedOrder | null>(null);
   const [orderCounter, setOrderCounter] = useState(104);
 
   useEffect(() => {
-    setReadyMinutes(defaultWaitMinutes);
+    setReadyMinutesState(defaultWaitMinutes);
   }, [defaultWaitMinutes]);
+
+  const rotateIdempotencyKey = useCallback(() => {
+    setCheckoutIdempotencyKey(makeCheckoutKey());
+  }, []);
 
   const addShawarma = useCallback(
     (
@@ -110,36 +127,85 @@ export function CartProvider({
           index === existingIndex ? { ...line, quantity: line.quantity + safeQty } : line,
         );
       });
+      rotateIdempotencyKey();
     },
-    [],
+    [rotateIdempotencyKey],
   );
 
-  const updateShawarmaQty = useCallback((key: string, delta: number) => {
-    setShawarmaLines((prev) =>
-      prev
-        .map((line) =>
-          line.key === key ? { ...line, quantity: line.quantity + delta } : line,
-        )
-        .filter((line) => line.quantity > 0),
-    );
-  }, []);
+  const updateShawarmaQty = useCallback(
+    (key: string, delta: number) => {
+      setShawarmaLines((prev) =>
+        prev
+          .map((line) =>
+            line.key === key ? { ...line, quantity: line.quantity + delta } : line,
+          )
+          .filter((line) => line.quantity > 0),
+      );
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
 
-  const toggleDrinkQty = useCallback((drink: DrinkItem, delta: number) => {
-    setDrinkLines((prev) => {
-      const existing = prev.find((line) => line.drink.id === drink.id);
-      if (!existing) {
-        if (delta <= 0) return prev;
-        return [...prev, { drink, quantity: delta }];
-      }
-      return prev
-        .map((line) =>
-          line.drink.id === drink.id
-            ? { ...line, quantity: line.quantity + delta }
-            : line,
-        )
-        .filter((line) => line.quantity > 0);
-    });
-  }, []);
+  const toggleDrinkQty = useCallback(
+    (drink: DrinkItem, delta: number) => {
+      setDrinkLines((prev) => {
+        const existing = prev.find((line) => line.drink.id === drink.id);
+        if (!existing) {
+          if (delta <= 0) return prev;
+          return [...prev, { drink, quantity: delta }];
+        }
+        return prev
+          .map((line) =>
+            line.drink.id === drink.id
+              ? { ...line, quantity: line.quantity + delta }
+              : line,
+          )
+          .filter((line) => line.quantity > 0);
+      });
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
+
+  const setPhone = useCallback(
+    (nextPhone: string) => {
+      setPhoneState(nextPhone);
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
+
+  const setComment = useCallback(
+    (nextComment: string) => {
+      setCommentState(nextComment);
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
+
+  const setFulfillment = useCallback(
+    (nextMethod: FulfillmentMethod) => {
+      setFulfillmentState(nextMethod);
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
+
+  const setPaymentMethod = useCallback(
+    (nextPay: PaymentMethod) => {
+      setPaymentMethodState(nextPay);
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
+
+  const setReadyMinutes = useCallback(
+    (nextMinutes: ReadyTimeMinutes) => {
+      setReadyMinutesState(nextMinutes);
+      rotateIdempotencyKey();
+    },
+    [rotateIdempotencyKey],
+  );
 
   const summary = calculateCartSummary(shawarmaLines, drinkLines);
 
@@ -184,9 +250,20 @@ export function CartProvider({
       }
       setShawarmaLines([]);
       setDrinkLines([]);
-      setComment('');
+      setCommentState('');
+      rotateIdempotencyKey();
     },
-    [comment, drinkLines, fulfillment, orderCounter, phone, readyMinutes, shawarmaLines, summary],
+    [
+      comment,
+      drinkLines,
+      fulfillment,
+      orderCounter,
+      phone,
+      readyMinutes,
+      rotateIdempotencyKey,
+      shawarmaLines,
+      summary,
+    ],
   );
 
   const resetSubmittedOrder = useCallback(() => {
@@ -196,7 +273,8 @@ export function CartProvider({
   const clearCart = useCallback(() => {
     setShawarmaLines([]);
     setDrinkLines([]);
-  }, []);
+    rotateIdempotencyKey();
+  }, [rotateIdempotencyKey]);
 
   return (
     <CartContext
@@ -207,7 +285,9 @@ export function CartProvider({
           phone,
           comment,
           fulfillment,
+          paymentMethod,
           readyMinutes,
+          checkoutIdempotencyKey,
           submittedOrder,
         },
         actions: {
@@ -217,6 +297,7 @@ export function CartProvider({
           setPhone,
           setComment,
           setFulfillment,
+          setPaymentMethod,
           setReadyMinutes,
           completeOrderSubmission,
           resetSubmittedOrder,

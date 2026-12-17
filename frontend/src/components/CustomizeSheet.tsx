@@ -68,11 +68,10 @@ function CustomizeSheetBody({
     disableEscape,
   });
 
-  const availableAddons = getAddonsForShawarma(
-    item.id,
-    addonsCatalog.filter((a) => !a.inStopList),
+  const allDishAddons = getAddonsForShawarma(item.id, addonsCatalog);
+  const selectedAddons = allDishAddons.filter(
+    (addon) => !addon.inStopList && selectedAddonIds.includes(addon.id),
   );
-  const selectedAddons = availableAddons.filter((addon) => selectedAddonIds.includes(addon.id));
   const totalPrice = calculateItemTotal(item.priceRub, selectedAddons, quantity);
 
   const toggleAddon = (id: string) => {
@@ -236,22 +235,26 @@ function CustomizeSheetBody({
             </div>
 
             <div className="space-y-2">
-              {availableAddons.map((addon) => {
-                const checked = selectedAddonIds.includes(addon.id);
+              {allDishAddons.map((addon) => {
+                const stopped = Boolean(addon.inStopList);
+                const checked = !stopped && selectedAddonIds.includes(addon.id);
                 return (
                   <label
                     key={addon.id}
                     className={
-                      checked
-                        ? 'flex min-h-[48px] cursor-pointer items-center justify-between gap-3 rounded-xl bg-[#C8232C]/14 px-3.5 py-2.5 ring-1 ring-[#C8232C]/80 transition-colors'
-                        : 'flex min-h-[48px] cursor-pointer items-center justify-between gap-3 rounded-xl bg-[#141210] px-3.5 py-2.5 transition-colors hover:bg-[#23201D]'
+                      stopped
+                        ? 'flex min-h-[48px] cursor-not-allowed items-center justify-between gap-3 rounded-xl bg-[#141210]/60 px-3.5 py-2.5 opacity-55'
+                        : checked
+                          ? 'flex min-h-[48px] cursor-pointer items-center justify-between gap-3 rounded-xl bg-[#C8232C]/14 px-3.5 py-2.5 ring-1 ring-[#C8232C]/80 transition-colors'
+                          : 'flex min-h-[48px] cursor-pointer items-center justify-between gap-3 rounded-xl bg-[#141210] px-3.5 py-2.5 transition-colors hover:bg-[#23201D]'
                     }
                   >
                     <div className="flex items-center gap-3">
                       <input
                         type="checkbox"
+                        disabled={stopped}
                         checked={checked}
-                        onChange={() => toggleAddon(addon.id)}
+                        onChange={() => !stopped && toggleAddon(addon.id)}
                         className="peer sr-only"
                       />
                       <span
@@ -269,15 +272,21 @@ function CustomizeSheetBody({
                       </span>
                     </div>
 
-                    <span
-                      className={
-                        checked
-                          ? 'text-[14px] font-bold text-[#E5A93C] tabular-nums'
-                          : 'text-[14px] font-semibold text-[#B9B0A4] tabular-nums'
-                      }
-                    >
-                      +{formatPriceRub(addon.priceRub)}
-                    </span>
+                    {stopped ? (
+                      <span className="rounded-md bg-[#C8232C]/20 px-2 py-0.5 text-[11px] font-bold text-[#FF7A80]">
+                        Закончилось
+                      </span>
+                    ) : (
+                      <span
+                        className={
+                          checked
+                            ? 'text-[14px] font-bold text-[#E5A93C] tabular-nums'
+                            : 'text-[14px] font-semibold text-[#B9B0A4] tabular-nums'
+                        }
+                      >
+                        +{formatPriceRub(addon.priceRub)}
+                      </span>
+                    )}
                   </label>
                 );
               })}

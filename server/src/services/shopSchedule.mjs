@@ -18,6 +18,7 @@ export function getZonedParts(date = new Date(), timeZone = 'Asia/Novokuznetsk')
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
+      second: '2-digit',
       hour12: false,
     });
     const parts = formatter.formatToParts(date);
@@ -25,18 +26,29 @@ export function getZonedParts(date = new Date(), timeZone = 'Asia/Novokuznetsk')
     const rawHour = Number.parseInt(get('hour'), 10);
     const hour = rawHour === 24 ? 0 : rawHour;
     const minute = Number.parseInt(get('minute'), 10);
+    const second = Number.parseInt(get('second'), 10);
     const dateStr = `${get('year')}-${get('month')}-${get('day')}`;
-    return { dateStr, hour, minute };
+    return { dateStr, hour, minute, second };
   } catch {
     const hour = date.getHours();
     const minute = date.getMinutes();
+    const second = date.getSeconds();
     const dateStr = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-    return { dateStr, hour, minute };
+    return { dateStr, hour, minute, second };
   }
 }
 
 export function getShopDateString(date = new Date(), timeZone = 'Asia/Novokuznetsk') {
   return getZonedParts(date, timeZone).dateStr;
+}
+
+export function formatShopLocalStamp(date = new Date(), timeZone = 'Asia/Novokuznetsk') {
+  const { dateStr, hour, minute, second } = getZonedParts(date, timeZone);
+  return {
+    dateStr,
+    timeFilePart: `${pad2(hour)}-${pad2(minute)}-${pad2(second)}`,
+    localLabel: `${dateStr} ${pad2(hour)}:${pad2(minute)}:${pad2(second)}`,
+  };
 }
 
 /**

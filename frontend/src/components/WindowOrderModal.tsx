@@ -1,7 +1,13 @@
 import { useRef, useState } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 import { useModalBehavior } from '../hooks/useModalBehavior';
-import type { AddonItem, FulfillmentMethod, ReadyTimeMinutes, ShawarmaItem } from '../types/menu';
+import type {
+  AddonItem,
+  FulfillmentMethod,
+  PaymentMethod,
+  ReadyTimeMinutes,
+  ShawarmaItem,
+} from '../types/menu';
 import { calculateItemTotal, formatPriceRub, getAddonsForShawarma } from '../utils/menuLogic';
 
 interface WindowOrderModalProps {
@@ -12,6 +18,7 @@ interface WindowOrderModalProps {
   onCreate: (payload: {
     customerName: string;
     fulfillment: FulfillmentMethod;
+    paymentMethod: PaymentMethod;
     requestedWaitMinutes: ReadyTimeMinutes;
     comment: string;
     items: Array<{
@@ -39,6 +46,7 @@ export function WindowOrderModal({
   const [selectedAddonIds, setSelectedAddonIds] = useState<string[]>([]);
   const [removedIngredients, setRemovedIngredients] = useState<string[]>([]);
   const [fulfillment, setFulfillment] = useState<FulfillmentMethod>('pickup');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [comment, setComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +84,7 @@ export function WindowOrderModal({
       await onCreate({
         customerName: 'Окно',
         fulfillment,
+        paymentMethod,
         requestedWaitMinutes: defaultWaitMinutes,
         comment: comment.trim(),
         items: [
@@ -102,7 +111,7 @@ export function WindowOrderModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-xs animate-fade-in sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 animate-fade-in sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="window-order-title"
@@ -246,6 +255,29 @@ export function WindowOrderModal({
             >
               В зале
             </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                ['cash', 'Наличные'],
+                ['transfer', 'Перевод'],
+                ['card', 'Карта'],
+              ] as const
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setPaymentMethod(m)}
+                className={
+                  paymentMethod === m
+                    ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C]/20 text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]'
+                    : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] text-[12px] text-[#B9B0A4]'
+                }
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
           <input

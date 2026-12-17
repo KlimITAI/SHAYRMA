@@ -12,6 +12,11 @@
 *.db-wal
 *.db-shm
 server/data/
+data/
+backups/
+stock_snapshots/
+logs/
+stock_journal.jsonl*
 
 # Dependencies and build outputs
 node_modules/

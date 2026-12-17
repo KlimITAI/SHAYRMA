@@ -85,7 +85,7 @@ function CartSheetBody({
 
   const isPhoneRequired = platform === 'web';
   const isAcceptingOnline = schedule ? schedule.isAcceptingOnlineOrders : true;
-  const availableDrinks = drinksCatalog.filter((d) => !d.inStopList);
+  const displayedDrinks = drinksCatalog;
 
   const handleConfirm = async () => {
     setSubmitError(null);
@@ -258,13 +258,14 @@ function CartSheetBody({
                 Добавить напиток к заказу
               </h3>
               <div className="space-y-2">
-                {availableDrinks.map((drink) => {
+                {displayedDrinks.map((drink) => {
                   const qty = getDrinkQty(drink.id);
+                  const stopped = Boolean(drink.inStopList);
                   const DrinkIcon = drink.id === 'tea' ? CupSoda : Coffee;
                   return (
                     <div
                       key={drink.id}
-                      className="flex items-center justify-between gap-3 rounded-2xl bg-[#141210] px-3.5 py-2.5"
+                      className={`flex items-center justify-between gap-3 rounded-2xl bg-[#141210] px-3.5 py-2.5 ${stopped ? 'opacity-60' : ''}`}
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E5A93C]/12 text-[#E5A93C]">
@@ -280,7 +281,11 @@ function CartSheetBody({
                         </div>
                       </div>
 
-                      {qty === 0 ? (
+                      {stopped ? (
+                        <span className="rounded-md bg-[#C8232C]/20 px-2.5 py-1 text-[11px] font-bold text-[#FF7A80]">
+                          Закончилось
+                        </span>
+                      ) : qty === 0 ? (
                         <button
                           type="button"
                           onClick={() => actions.toggleDrinkQty(drink, 1)}
@@ -393,6 +398,38 @@ function CartSheetBody({
                       }
                     >
                       Через {minutes} мин
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Payment method at pickup */}
+            <div>
+              <h3 className="mb-2 text-[14px] font-bold text-[#F7F2EA]">Оплата при получении</h3>
+              <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Способ оплаты">
+                {(
+                  [
+                    ['cash', 'Наличные'],
+                    ['transfer', 'Перевод'],
+                    ['card', 'Карта'],
+                  ] as const
+                ).map(([method, label]) => {
+                  const active = state.paymentMethod === method;
+                  return (
+                    <button
+                      key={method}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => actions.setPaymentMethod(method)}
+                      className={
+                        active
+                          ? 'min-h-[42px] cursor-pointer rounded-xl bg-[#E5A93C]/18 px-2 py-2 text-[12.5px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]'
+                          : 'min-h-[42px] cursor-pointer rounded-xl bg-[#141210] px-2 py-2 text-[12.5px] font-medium text-[#B9B0A4]'
+                      }
+                    >
+                      {label}
                     </button>
                   );
                 })}

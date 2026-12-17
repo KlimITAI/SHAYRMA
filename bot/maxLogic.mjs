@@ -55,5 +55,13 @@ export function buildMaxCommandsPayload() {
       name: 'start',
       description: 'Открыть меню Любо-Шаурма',
     },
+    {
+      name: 'id',
+      description: 'Показать ваш MAX ID',
+    },
+    {
+      name: 'link',
+      description: 'Привязать профиль по коду из админки',
+    },
   ];
 }

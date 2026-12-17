@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { isSuperAdminId } from '../config/env.mjs';
 import { getShopDateString } from '../services/shopSchedule.mjs';
 import { openSqlAdapter } from './dialect.mjs';
@@ -16,6 +17,18 @@ function normalizeLabel(value) {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, ' ');
+}
+
+function roundGrams(value) {
+  return Math.round(Number(value || 0));
+}
+
+function normalizePaymentMethod(method) {
+  const raw = String(method || 'cash').trim().toLowerCase();
+  if (raw === 'transfer' || raw === 'card' || raw === 'cash') {
+    return raw;
+  }
+  return 'cash';
 }
 
 function mapMenuItemRow(row) {
@@ -41,18 +54,24 @@ function mapMenuItemRow(row) {
 }
 
 function mapIngredientRow(row) {
-  const morningGrams = Number(row.morning_grams);
-  const addedTodayGrams = Number(row.added_today_grams);
-  const deductedTodayGrams = Number(row.deducted_today_grams);
-  const manualDeductedTodayGrams = Number(row.manual_deducted_grams || 0);
-  const currentGrams = Number(row.current_grams);
-  const warningGrams = Number(row.warning_grams || 500);
-  const targetGrams = Math.max(warningGrams * 2, Number(row.target_grams || 3000));
+  const morningGrams = roundGrams(row.morning_grams);
+  const addedTodayGrams = roundGrams(row.added_today_grams);
+  const deductedTodayGrams = roundGrams(row.deducted_today_grams);
+  const manualDeductedTodayGrams = roundGrams(row.manual_deducted_grams || 0);
+  const currentGrams = roundGrams(row.current_grams);
+  const warningGrams = roundGrams(row.warning_grams || 500);
+  const targetGrams = Math.max(warningGrams * 2, roundGrams(row.target_grams || 3000));
+  const costPriceRubPerKg = Math.max(0, Math.round(Number(row.cost_price_rub_per_kg || 0)));
   const actualClosingGrams =
     row.actual_closing_grams === null || row.actual_closing_grams === undefined
       ? null
-      : Number(row.actual_closing_grams);
-  const expectedGrams = morningGrams + addedTodayGrams - deductedTodayGrams - manualDeductedTodayGrams;
+      : roundGrams(row.actual_closing_grams);
+  const expectedGrams = roundGrams(morningGrams + addedTodayGrams - deductedTodayGrams - manualDeductedTodayGrams);
+  const discrepancyGrams = actualClosingGrams !== null ? roundGrams(actualClosingGrams - expectedGrams) : null;
+  const discrepancyCostRub =
+    discrepancyGrams !== null && costPriceRubPerKg > 0
+      ? Math.round(((discrepancyGrams / 1000) * costPriceRubPerKg) * 100) / 100
+      : null;
 
   return {
     id: row.id,
@@ -67,8 +86,11 @@ function mapIngredientRow(row) {
     expectedGrams,
     warningGrams,
     targetGrams,
+    costPriceRubPerKg,
+    lowAlertActive: Boolean(row.low_alert_active),
     actualClosingGrams,
-    discrepancyGrams: actualClosingGrams !== null ? actualClosingGrams - expectedGrams : null,
+    discrepancyGrams,
+    discrepancyCostRub,
     shiftDate: row.shift_date,
   };
 }
@@ -85,11 +107,16 @@ function mapOrderRow(row) {
     customerName: row.customer_name || '',
     phone: row.phone || '',
     fulfillment: row.fulfillment,
+    paymentMethod: normalizePaymentMethod(row.payment_method),
     requestedWaitMinutes: Number(row.requested_wait_minutes),
     extraDelayMinutes: Number(row.extra_delay_minutes),
     estimatedReadyAt: row.estimated_ready_at || null,
     comment: row.comment || '',
     totalPriceRub: Number(row.total_price_rub),
+    costTotalKopeks: Number(row.cost_total_kopeks || 0),
+    idempotencyKey: row.idempotency_key || null,
+    shiftId: row.shift_id === null || row.shift_id === undefined ? null : Number(row.shift_id),
+    cancelStockAction: row.cancel_stock_action || null,
     items: JSON.parse(row.items_json),
     inventoryDeducted: Boolean(row.inventory_deducted),
     staffNotifications: row.staff_notifications_json ? JSON.parse(row.staff_notifications_json) : [],
@@ -101,12 +128,33 @@ function mapOrderRow(row) {
   };
 }
 
-export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
+export async function createDatabase({ databaseUrl, adminIds, shopConfig, blackBox = null }) {
   const sql = await openSqlAdapter(databaseUrl);
   const nowIso = () => new Date().toISOString();
   const todayStr = (d = new Date()) => getShopDateString(d, shopConfig.timezone);
 
+  async function capturePreMigrationSnapshotIfExisting() {
+    if (!blackBox) return;
+    try {
+      const tableExists =
+        sql.dialect === 'postgres'
+          ? await sql.get(`SELECT to_regclass('public.ingredients') AS tbl`)
+          : await sql.get(`SELECT name AS tbl FROM sqlite_master WHERE type='table' AND name='ingredients'`);
+      if (!tableExists?.tbl) return;
+      const rows = await sql.all(`SELECT * FROM ingredients ORDER BY name ASC`);
+      if (rows.length > 0) {
+        blackBox.captureSnapshot({
+          reason: 'pre_migration',
+          ingredients: rows.map(mapIngredientRow),
+        });
+      }
+    } catch {
+      // Never block DB bootstrap on pre-migration snapshot check
+    }
+  }
+
   async function initSchemaAndSeed() {
+    await capturePreMigrationSnapshotIfExisting();
     for (const stmt of buildSchemaStatements(sql.dialect)) {
       await sql.exec(stmt);
     }
@@ -235,10 +283,21 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
          SET morning_grams = ?, added_today_grams = 0, deducted_today_grams = 0,
              manual_deducted_grams = 0, actual_closing_grams = NULL, shift_date = ?
          WHERE id = ?`,
-        [Number(row.current_grams), shiftDate, row.id],
+        [roundGrams(row.current_grams), shiftDate, row.id],
       );
     }
+    await tx.run(
+      `INSERT INTO shifts (shift_date, status, opened_at)
+       VALUES (?, 'open', ?)
+       ON CONFLICT (shift_date) DO NOTHING`,
+      [shiftDate, nowIso()],
+    );
     return shiftDate;
+  }
+
+  async function getActiveShiftRow(tx = sql) {
+    const shiftDate = todayStr();
+    return tx.get(`SELECT * FROM shifts WHERE shift_date = ?`, [shiftDate]);
   }
 
   await initSchemaAndSeed();
@@ -256,6 +315,8 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       id: Number(row.id),
       platform: row.platform,
       platformUserId: row.platform_user_id,
+      linkedTelegramId: row.linked_telegram_id || '',
+      linkedMaxId: row.linked_max_id || '',
       username: row.username || '',
       firstName: row.first_name,
       phone: row.phone || '',
@@ -264,6 +325,53 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
+  }
+
+  function recordBlackBoxMutation({
+    actor = 'system',
+    reason = 'stock_change',
+    orderId = null,
+    shiftId = null,
+    shiftDate = null,
+    ingredientId,
+    deltaGrams,
+    balanceBefore,
+    balanceAfter,
+    immediateReason = null,
+  }) {
+    if (!blackBox) return;
+    blackBox.appendJournalEntry({
+      actor,
+      reason,
+      orderId,
+      shiftId,
+      shiftDate,
+      ingredientId,
+      deltaGrams,
+      balanceBefore,
+      balanceAfter,
+    });
+    const fetchState = async () => {
+      const [ingredients, lastOrd, shiftRow] = await Promise.all([
+        sql.all(`SELECT * FROM ingredients ORDER BY name ASC`),
+        sql.get(`SELECT id FROM orders ORDER BY id DESC LIMIT 1`),
+        getActiveShiftRow(sql),
+      ]);
+      return {
+        ingredients: ingredients.map(mapIngredientRow),
+        lastOrderId: lastOrd ? Number(lastOrd.id) : null,
+        shiftId: shiftRow ? Number(shiftRow.id) : null,
+        shiftDate: shiftRow?.shift_date || todayStr(),
+      };
+    };
+
+    if (immediateReason) {
+      void fetchState()
+        .then((state) => blackBox.captureSnapshot({ reason: immediateReason, ...state }))
+        .catch((err) => blackBox.logError('captureSnapshot', err));
+    } else {
+      blackBox.scheduleDebouncedSnapshot(fetchState, { shiftDate: shiftDate || todayStr() });
+    }
   }
 
   return {
@@ -349,17 +457,39 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       const dbStaff = (await sql.all(`SELECT * FROM users WHERE role IN ('cook', 'admin')`)).map(
         mapUserRow,
       );
-      const seen = new Set(dbStaff.map((u) => `${u.platform}:${u.platformUserId}`));
-      const combined = [...dbStaff];
-      for (const composite of adminIds) {
-        if (seen.has(composite)) continue;
-        const [platform, platformUserId] = composite.split(':');
-        if (platform !== 'telegram' && platform !== 'max') continue;
-        if (!platformUserId || platformUserId.startsWith('@')) continue;
+      const seen = new Set();
+      const combined = [];
+
+      const pushRecipient = (platform, platformUserId, baseUser) => {
+        const normPlatform = String(platform || '').toLowerCase();
+        const cleanId = String(platformUserId || '').trim();
+        if ((normPlatform !== 'telegram' && normPlatform !== 'max') || !cleanId || cleanId.startsWith('@')) {
+          return;
+        }
+        const key = `${normPlatform}:${cleanId}`;
+        if (seen.has(key)) return;
+        seen.add(key);
         combined.push({
+          ...baseUser,
+          platform: normPlatform,
+          platformUserId: cleanId,
+        });
+      };
+
+      for (const member of dbStaff) {
+        pushRecipient(member.platform, member.platformUserId, member);
+        if (member.linkedTelegramId) {
+          pushRecipient('telegram', member.linkedTelegramId, member);
+        }
+        if (member.linkedMaxId) {
+          pushRecipient('max', member.linkedMaxId, member);
+        }
+      }
+
+      for (const composite of adminIds) {
+        const [platform, platformUserId] = composite.split(':');
+        pushRecipient(platform, platformUserId, {
           id: null,
-          platform,
-          platformUserId,
           username: '',
           firstName: 'Суперадмин (.env)',
           phone: '',
@@ -367,7 +497,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
           isEnvSuperAdmin: true,
         });
       }
-      return combined.filter((u) => u.platform === 'telegram' || u.platform === 'max');
+      return combined;
     },
 
     async listStaffDirectory() {
@@ -400,7 +530,14 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       return [...envAdmins, ...dbUsers];
     },
 
-    async upsertStaffMember({ platform, platformUserId, firstName, role }) {
+    async upsertStaffMember({
+      platform,
+      platformUserId,
+      firstName,
+      role,
+      linkedTelegramId = undefined,
+      linkedMaxId = undefined,
+    }) {
       const safeRole = role === 'admin' ? 'admin' : 'cook';
       const normPlatform = String(platform).toLowerCase();
       const normId = String(platformUserId).trim();
@@ -409,16 +546,23 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
         [normPlatform, normId],
       );
+      const nextLinkedTg =
+        linkedTelegramId !== undefined ? String(linkedTelegramId || '').trim() : existing?.linked_telegram_id || '';
+      const nextLinkedMax =
+        linkedMaxId !== undefined ? String(linkedMaxId || '').trim() : existing?.linked_max_id || '';
+
       if (existing) {
         await sql.run(
-          `UPDATE users SET first_name = ?, role = ?, updated_at = ? WHERE id = ?`,
-          [firstName || existing.first_name, safeRole, ts, existing.id],
+          `UPDATE users
+           SET first_name = ?, role = ?, linked_telegram_id = ?, linked_max_id = ?, updated_at = ?
+           WHERE id = ?`,
+          [firstName || existing.first_name, safeRole, nextLinkedTg, nextLinkedMax, ts, existing.id],
         );
       } else {
         await sql.run(
-          `INSERT INTO users (platform, platform_user_id, username, first_name, phone, role, created_at, updated_at)
-           VALUES (?, ?, '', ?, '', ?, ?, ?)`,
-          [normPlatform, normId, firstName || 'Сотрудник', safeRole, ts, ts],
+          `INSERT INTO users (platform, platform_user_id, linked_telegram_id, linked_max_id, username, first_name, phone, role, created_at, updated_at)
+           VALUES (?, ?, ?, ?, '', ?, '', ?, ?, ?)`,
+          [normPlatform, normId, nextLinkedTg, nextLinkedMax, firstName || 'Сотрудник', safeRole, ts, ts],
         );
       }
       const row = await sql.get(
@@ -428,18 +572,110 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       return mapUserRow(row);
     },
 
-    async revokeStaffAccess({ platform, platformUserId }) {
+    async createStaffLinkCode({ actorUserId = null, role = 'cook', targetName = '' } = {}) {
+      const safeRole = role === 'admin' ? 'admin' : 'cook';
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let code = '';
+      for (let i = 0; i < 6; i += 1) {
+        code += alphabet[crypto.randomInt(0, alphabet.length)];
+      }
+      const createdAt = nowIso();
+      const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+      await sql.run(`DELETE FROM staff_link_codes WHERE expires_at < ? OR used_at IS NOT NULL`, [createdAt]);
+      await sql.run(
+        `INSERT INTO staff_link_codes (code, target_role, target_name, created_by_user_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [code, safeRole, String(targetName || '').trim(), actorUserId, expiresAt, createdAt],
+      );
+      return { code, role: safeRole, targetName: String(targetName || '').trim(), expiresAt };
+    },
+
+    async redeemStaffLinkCode({ code, platform, platformUserId, firstName = '', username = '' }) {
+      const cleanCode = String(code || '').trim().toUpperCase();
+      const normPlatform = String(platform).toLowerCase();
+      const normId = String(platformUserId).trim();
+      if (!cleanCode || (normPlatform !== 'telegram' && normPlatform !== 'max') || !normId) {
+        return { ok: false, error: 'Некорректный формат кода. Используйте: /link КОД' };
+      }
+
+      return sql.transaction(async (tx) => {
+        const row = await tx.get(`SELECT * FROM staff_link_codes WHERE code = ?`, [cleanCode]);
+        if (!row) return { ok: false, error: 'Код привязки не найден или уже устарел' };
+        if (row.used_at) return { ok: false, error: 'Этот код привязки уже использован' };
+        const ts = nowIso();
+        if (row.expires_at < ts) return { ok: false, error: 'Срок действия кода (10 мин) истёк — создайте новый в админке' };
+
+        const targetRole = row.target_role === 'admin' ? 'admin' : 'cook';
+        const resolvedName = row.target_name || firstName || 'Сотрудник';
+
+        const existingUser = await tx.get(
+          `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
+          [normPlatform, normId],
+        );
+        if (existingUser) {
+          await tx.run(
+            `UPDATE users SET role = ?, first_name = ?, username = COALESCE(NULLIF(?, ''), username), updated_at = ? WHERE id = ?`,
+            [
+              isSuperAdminId(adminIds, normPlatform, normId, username || existingUser.username) ? 'admin' : targetRole,
+              resolvedName,
+              username,
+              ts,
+              existingUser.id,
+            ],
+          );
+        } else {
+          await tx.run(
+            `INSERT INTO users (platform, platform_user_id, username, first_name, phone, role, created_at, updated_at)
+             VALUES (?, ?, ?, ?, '', ?, ?, ?)`,
+            [normPlatform, normId, username || '', resolvedName, targetRole, ts, ts],
+          );
+        }
+
+        // Cross-link with creator profile when creator generated the code to link their second messenger
+        if (row.created_by_user_id) {
+          const creator = await tx.get(`SELECT * FROM users WHERE id = ?`, [row.created_by_user_id]);
+          if (creator && creator.platform !== normPlatform) {
+            const col = normPlatform === 'telegram' ? 'linked_telegram_id' : 'linked_max_id';
+            await tx.run(`UPDATE users SET ${col} = ?, updated_at = ? WHERE id = ?`, [normId, ts, creator.id]);
+            const backCol = creator.platform === 'telegram' ? 'linked_telegram_id' : 'linked_max_id';
+            await tx.run(
+              `UPDATE users SET ${backCol} = ? WHERE platform = ? AND platform_user_id = ?`,
+              [creator.platform_user_id, normPlatform, normId],
+            );
+          }
+        }
+
+        const boundUser = await tx.get(
+          `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
+          [normPlatform, normId],
+        );
+        await tx.run(
+          `UPDATE staff_link_codes SET used_at = ?, used_by_platform = ?, used_by_user_id = ? WHERE code = ?`,
+          [ts, normPlatform, boundUser?.id || null, cleanCode],
+        );
+        return { ok: true, user: mapUserRow(boundUser) };
+      });
+    },
+
+    async revokeStaffAccess({ platform, platformUserId, actorUser = null }) {
       const normPlatform = String(platform).toLowerCase();
       const normId = String(platformUserId).trim();
       const existing = await sql.get(
-        `SELECT username FROM users WHERE platform = ? AND platform_user_id = ?`,
+        `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
         [normPlatform, normId],
       );
       if (isSuperAdminId(adminIds, normPlatform, normId, existing?.username || '')) {
         throw new Error('Cannot revoke access of a superadmin configured in ADMIN_IDS');
       }
+      if (
+        actorUser &&
+        actorUser.platform === normPlatform &&
+        String(actorUser.platformUserId) === normId
+      ) {
+        throw new Error('Нельзя удалить собственный активный доступ администратора');
+      }
       await sql.run(
-        `UPDATE users SET role = 'guest', updated_at = ? WHERE platform = ? AND platform_user_id = ?`,
+        `UPDATE users SET role = 'guest', linked_telegram_id = '', linked_max_id = '', updated_at = ? WHERE platform = ? AND platform_user_id = ?`,
         [nowIso(), normPlatform, normId],
       );
     },
@@ -670,25 +906,29 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
     },
 
     async recordIngredientRestock({ ingredientId, gramsDelta, mode = 'add', note = '', actorUserId = null }) {
-      const amount = Math.round(Number(gramsDelta));
+      const amount = roundGrams(gramsDelta);
       if (!Number.isFinite(amount) || amount < 0) {
         throw new Error('Invalid grams amount');
       }
 
-      return sql.transaction(async (tx) => {
+      const result = await sql.transaction(async (tx) => {
         const shiftDate = await ensureCurrentShift(tx);
+        const shiftRow = await getActiveShiftRow(tx);
         const ing = await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]);
         if (!ing) throw new Error(`Unknown ingredient: ${ingredientId}`);
+        const balanceBefore = roundGrams(ing.current_grams);
 
         if (mode === 'set_morning') {
-          const newCurrent =
+          const newCurrent = roundGrams(
             amount +
-            Number(ing.added_today_grams) -
-            Number(ing.deducted_today_grams) -
-            Number(ing.manual_deducted_grams || 0);
+              Number(ing.added_today_grams) -
+              Number(ing.deducted_today_grams) -
+              Number(ing.manual_deducted_grams || 0),
+          );
+          const resetAlert = newCurrent > Number(ing.warning_grams || 500) ? 0 : Number(ing.low_alert_active || 0);
           await tx.run(
-            `UPDATE ingredients SET morning_grams = ?, current_grams = ? WHERE id = ?`,
-            [amount, newCurrent, ingredientId],
+            `UPDATE ingredients SET morning_grams = ?, current_grams = ?, low_alert_active = ? WHERE id = ?`,
+            [amount, newCurrent, resetAlert, ingredientId],
           );
           await tx.run(
             `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, actor_user_id, note, shift_date, created_at)
@@ -696,9 +936,13 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
             [ingredientId, amount, actorUserId, note || 'Утренний остаток', shiftDate, nowIso()],
           );
         } else {
+          const newCurrent = roundGrams(balanceBefore + amount);
+          const resetAlert = newCurrent > Number(ing.warning_grams || 500) ? 0 : Number(ing.low_alert_active || 0);
           await tx.run(
-            `UPDATE ingredients SET added_today_grams = added_today_grams + ?, current_grams = current_grams + ? WHERE id = ?`,
-            [amount, amount, ingredientId],
+            `UPDATE ingredients
+             SET added_today_grams = added_today_grams + ?, current_grams = ?, low_alert_active = ?
+             WHERE id = ?`,
+            [amount, newCurrent, resetAlert, ingredientId],
           );
           await tx.run(
             `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, actor_user_id, note, shift_date, created_at)
@@ -707,40 +951,99 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
           );
         }
 
-        const updated = await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]);
-        return mapIngredientRow(updated);
+        const updated = mapIngredientRow(await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]));
+        return {
+          updated,
+          shiftDate,
+          shiftId: shiftRow ? Number(shiftRow.id) : null,
+          balanceBefore,
+        };
       });
+
+      if (blackBox && result.updated.currentGrams > 0) {
+        blackBox.releaseProtectionAfterExplicitReset();
+      }
+      recordBlackBoxMutation({
+        actor: actorUserId ? `user:${actorUserId}` : 'admin',
+        reason: mode === 'set_morning' ? 'morning_set' : 'restock',
+        shiftId: result.shiftId,
+        shiftDate: result.shiftDate,
+        ingredientId,
+        deltaGrams: result.updated.currentGrams - result.balanceBefore,
+        balanceBefore: result.balanceBefore,
+        balanceAfter: result.updated.currentGrams,
+      });
+      return result.updated;
     },
 
     async batchOpenShift({ entries = [], actorUserId = null }) {
-      return sql.transaction(async (tx) => {
+      const result = await sql.transaction(async (tx) => {
         const shiftDate = await ensureCurrentShift(tx);
+        const shiftRow = await getActiveShiftRow(tx);
         const ts = nowIso();
+        await tx.run(
+          `UPDATE shifts SET status = 'open', closed_at = NULL WHERE shift_date = ?`,
+          [shiftDate],
+        );
+        const mutations = [];
         for (const entry of entries) {
-          const amount = Math.round(Number(entry.grams));
+          const amount = roundGrams(entry.grams);
           if (!entry.ingredientId || !Number.isFinite(amount) || amount < 0) continue;
-          const ing = await tx.get(`SELECT id FROM ingredients WHERE id = ?`, [entry.ingredientId]);
+          const ing = await tx.get(`SELECT id, current_grams, warning_grams FROM ingredients WHERE id = ?`, [
+            entry.ingredientId,
+          ]);
           if (!ing) continue;
+          const before = roundGrams(ing.current_grams);
+          const lowFlag = amount <= Number(ing.warning_grams || 500) ? 1 : 0;
           await tx.run(
             `UPDATE ingredients
              SET morning_grams = ?, added_today_grams = 0, deducted_today_grams = 0,
-                 manual_deducted_grams = 0, actual_closing_grams = NULL, current_grams = ?
+                 manual_deducted_grams = 0, actual_closing_grams = NULL, current_grams = ?, low_alert_active = ?
              WHERE id = ?`,
-            [amount, amount, entry.ingredientId],
+            [amount, amount, lowFlag, entry.ingredientId],
           );
           await tx.run(
             `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, actor_user_id, note, shift_date, created_at)
              VALUES (?, 'shift_open', ?, ?, ?, ?, ?)`,
             [entry.ingredientId, amount, actorUserId, 'Открытие смены', shiftDate, ts],
           );
+          mutations.push({ ingredientId: ing.id, before, after: amount });
         }
         const rows = await tx.all(`SELECT * FROM ingredients ORDER BY name ASC`);
-        return rows.map(mapIngredientRow);
+        return {
+          ingredients: rows.map(mapIngredientRow),
+          shiftDate,
+          shiftId: shiftRow ? Number(shiftRow.id) : null,
+          mutations,
+        };
       });
+
+      if (blackBox) {
+        blackBox.releaseProtectionAfterExplicitReset();
+        for (const m of result.mutations) {
+          blackBox.appendJournalEntry({
+            actor: actorUserId ? `user:${actorUserId}` : 'admin',
+            reason: 'shift_open',
+            shiftId: result.shiftId,
+            shiftDate: result.shiftDate,
+            ingredientId: m.ingredientId,
+            deltaGrams: m.after - m.before,
+            balanceBefore: m.before,
+            balanceAfter: m.after,
+          });
+        }
+        blackBox.captureSnapshot({
+          reason: 'shift_open',
+          shiftId: result.shiftId,
+          shiftDate: result.shiftDate,
+          ingredients: result.ingredients,
+        });
+      }
+      return result.ingredients;
     },
 
     async recordIngredientWriteOff({ ingredientId, gramsDelta, reason, actorUserId = null }) {
-      const amount = Math.round(Number(gramsDelta));
+      const amount = roundGrams(gramsDelta);
       const cleanReason = String(reason || '').trim();
       if (!Number.isFinite(amount) || amount <= 0) {
         throw new Error('Укажите положительное количество для списания');
@@ -749,29 +1052,54 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         throw new Error('Укажите причину списания (брак, порча, персонал)');
       }
 
-      return sql.transaction(async (tx) => {
+      const result = await sql.transaction(async (tx) => {
         const shiftDate = await ensureCurrentShift(tx);
+        const shiftRow = await getActiveShiftRow(tx);
         const ing = await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]);
         if (!ing) throw new Error(`Unknown ingredient: ${ingredientId}`);
+        const balanceBefore = roundGrams(ing.current_grams);
+        const balanceAfter = roundGrams(balanceBefore - amount);
 
         await tx.run(
           `UPDATE ingredients
-           SET manual_deducted_grams = manual_deducted_grams + ?, current_grams = current_grams - ?
+           SET manual_deducted_grams = manual_deducted_grams + ?, current_grams = ?
            WHERE id = ?`,
-          [amount, amount, ingredientId],
+          [amount, balanceAfter, ingredientId],
         );
         await tx.run(
           `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, actor_user_id, note, shift_date, created_at)
            VALUES (?, 'write_off', ?, ?, ?, ?, ?)`,
           [ingredientId, -amount, actorUserId, cleanReason, shiftDate, nowIso()],
         );
-        const updated = await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]);
-        return mapIngredientRow(updated);
+        const updated = mapIngredientRow(await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]));
+        return {
+          updated,
+          shiftDate,
+          shiftId: shiftRow ? Number(shiftRow.id) : null,
+          balanceBefore,
+        };
       });
+
+      recordBlackBoxMutation({
+        actor: actorUserId ? `user:${actorUserId}` : 'admin',
+        reason: `write_off:${cleanReason}`,
+        shiftId: result.shiftId,
+        shiftDate: result.shiftDate,
+        ingredientId,
+        deltaGrams: -amount,
+        balanceBefore: result.balanceBefore,
+        balanceAfter: result.updated.currentGrams,
+      });
+      return result.updated;
     },
 
-    async updateIngredientThreshold({ ingredientId, warningGrams, targetGrams = null }) {
-      const safeWarn = Math.max(0, Math.round(Number(warningGrams)));
+    async updateIngredientThreshold({
+      ingredientId,
+      warningGrams,
+      targetGrams = null,
+      costPriceRubPerKg = null,
+    }) {
+      const safeWarn = Math.max(0, roundGrams(warningGrams));
       if (!Number.isFinite(safeWarn)) throw new Error('Некорректный порог предупреждения');
 
       return sql.transaction(async (tx) => {
@@ -779,22 +1107,29 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         if (!ing) throw new Error(`Unknown ingredient: ${ingredientId}`);
         const safeTarget =
           targetGrams !== null && Number.isFinite(Number(targetGrams))
-            ? Math.max(safeWarn * 2, Math.round(Number(targetGrams)))
-            : Math.max(safeWarn * 2, Number(ing.target_grams || 3000));
+            ? Math.max(safeWarn * 2, roundGrams(Number(targetGrams)))
+            : Math.max(safeWarn * 2, roundGrams(ing.target_grams || 3000));
+        const safeCost =
+          costPriceRubPerKg !== null && Number.isFinite(Number(costPriceRubPerKg))
+            ? Math.max(0, Math.round(Number(costPriceRubPerKg)))
+            : Math.max(0, Math.round(Number(ing.cost_price_rub_per_kg || 0)));
+        const nextAlertFlag = Number(ing.current_grams) > safeWarn ? 0 : Number(ing.low_alert_active || 0);
         await tx.run(
-          `UPDATE ingredients SET warning_grams = ?, target_grams = ? WHERE id = ?`,
-          [safeWarn, safeTarget, ingredientId],
+          `UPDATE ingredients
+           SET warning_grams = ?, target_grams = ?, cost_price_rub_per_kg = ?, low_alert_active = ?
+           WHERE id = ?`,
+          [safeWarn, safeTarget, safeCost, nextAlertFlag, ingredientId],
         );
         return mapIngredientRow(await tx.get(`SELECT * FROM ingredients WHERE id = ?`, [ingredientId]));
       });
     },
 
     async saveClosingReconciliation({ actuals = [] }) {
-      return sql.transaction(async (tx) => {
+      const updated = await sql.transaction(async (tx) => {
         await ensureCurrentShift(tx);
         for (const row of actuals) {
           if (!row.ingredientId) continue;
-          const val = row.actualGrams === null || row.actualGrams === '' ? null : Math.round(Number(row.actualGrams));
+          const val = row.actualGrams === null || row.actualGrams === '' ? null : roundGrams(row.actualGrams);
           if (val !== null && (!Number.isFinite(val) || val < 0)) continue;
           await tx.run(
             `UPDATE ingredients SET actual_closing_grams = ? WHERE id = ?`,
@@ -804,6 +1139,16 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         const rows = await tx.all(`SELECT * FROM ingredients ORDER BY name ASC`);
         return rows.map(mapIngredientRow);
       });
+      if (blackBox) {
+        const shiftRow = await getActiveShiftRow();
+        blackBox.captureSnapshot({
+          reason: 'stock_change',
+          shiftId: shiftRow ? Number(shiftRow.id) : null,
+          shiftDate: shiftRow?.shift_date || todayStr(),
+          ingredients: updated,
+        });
+      }
+      return updated;
     },
 
     async getKitchenStockSummary() {
@@ -827,20 +1172,81 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       customerName = '',
       phone = '',
       fulfillment = 'pickup',
+      paymentMethod = 'cash',
       requestedWaitMinutes = 15,
       comment = '',
       items = [],
       allowStopped = false,
+      idempotencyKey = null,
     }) {
       if (!Array.isArray(items) || items.length === 0) {
         throw new Error('Order must contain at least one item');
       }
+      const cleanIdempotencyKey =
+        typeof idempotencyKey === 'string' && idempotencyKey.trim()
+          ? idempotencyKey.trim().slice(0, 128)
+          : null;
 
       return sql.transaction(async (tx) => {
+        if (cleanIdempotencyKey) {
+          const existing = await tx.get(`SELECT * FROM orders WHERE idempotency_key = ?`, [
+            cleanIdempotencyKey,
+          ]);
+          if (existing) {
+            const mapped = mapOrderRow(existing);
+            mapped.deduplicated = true;
+            return mapped;
+          }
+        }
+
         const shiftDate = await ensureCurrentShift(tx);
+        const shiftRow = await getActiveShiftRow(tx);
         const ts = nowIso();
 
-        const seqRow = await tx.get(`SELECT value FROM shop_settings WHERE key = 'next_order_number'`);
+        const [
+          allMenuRows,
+          allAddonRows,
+          allDrinkRows,
+          allMenuRecipes,
+          allAddonRecipes,
+          allIngRows,
+          seqRow,
+        ] = await Promise.all([
+          tx.all(`SELECT * FROM menu_items WHERE is_active = 1`),
+          tx.all(`SELECT * FROM addons WHERE is_active = 1`),
+          tx.all(`SELECT * FROM drinks WHERE is_active = 1`),
+          tx.all(`SELECT menu_item_id, ingredient_id, grams, exclusion_label FROM menu_item_recipes`),
+          tx.all(`SELECT addon_id, ingredient_id, grams FROM addon_recipes`),
+          tx.all(`SELECT id, cost_price_rub_per_kg FROM ingredients`),
+          tx.get(`SELECT value FROM shop_settings WHERE key = 'next_order_number'`),
+        ]);
+
+        const menuById = new Map(allMenuRows.map((r) => [r.id, r]));
+        const addonById = new Map(allAddonRows.map((r) => [r.id, r]));
+        const drinkById = new Map(allDrinkRows.map((r) => [r.id, r]));
+        const ingCostById = new Map(allIngRows.map((r) => [r.id, Number(r.cost_price_rub_per_kg || 0)]));
+
+        const menuRecipesMap = new Map();
+        for (const rec of allMenuRecipes) {
+          const arr = menuRecipesMap.get(rec.menu_item_id) || [];
+          arr.push({
+            ingredientId: rec.ingredient_id,
+            grams: roundGrams(rec.grams),
+            exclusionLabel: rec.exclusion_label || null,
+          });
+          menuRecipesMap.set(rec.menu_item_id, arr);
+        }
+
+        const addonRecipesMap = new Map();
+        for (const rec of allAddonRecipes) {
+          const arr = addonRecipesMap.get(rec.addon_id) || [];
+          arr.push({
+            ingredientId: rec.ingredient_id,
+            grams: roundGrams(rec.grams),
+          });
+          addonRecipesMap.set(rec.addon_id, arr);
+        }
+
         const orderNumber = Number.parseInt(seqRow?.value || '104', 10) || 104;
         await tx.run(
           `INSERT INTO shop_settings (key, value) VALUES ('next_order_number', ?)
@@ -849,40 +1255,47 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         );
 
         let totalPriceRub = 0;
+        let costTotalKopeks = 0;
         const resolvedItems = [];
 
         for (const line of items) {
           const qty = Math.max(1, Math.floor(Number(line.quantity || 1)));
           if (line.kind === 'drink') {
-            const drink = await tx.get(`SELECT * FROM drinks WHERE id = ? AND is_active = 1`, [line.itemId]);
+            const drink = drinkById.get(line.itemId);
             if (!drink) throw new Error(`Напиток не найден: ${line.itemId}`);
             if (!allowStopped && drink.in_stop_list) {
               throw new Error(`Позиция «${drink.name}» временно на стопе`);
             }
-            const lineTotal = Number(drink.price_rub) * qty;
+            const unitPriceRub = Math.round(Number(drink.price_rub));
+            const lineTotal = unitPriceRub * qty;
             totalPriceRub += lineTotal;
             resolvedItems.push({
               kind: 'drink',
               itemId: drink.id,
               name: drink.name,
               quantity: qty,
-              unitPriceRub: Number(drink.price_rub),
+              unitPriceRub,
               lineTotalRub: lineTotal,
+              unitCostKopeks: 0,
+              lineCostKopeks: 0,
               addons: [],
               removedIngredients: [],
+              recipeSnapshot: [],
+              addonRecipeSnapshots: [],
             });
             continue;
           }
 
-          const dish = await tx.get(`SELECT * FROM menu_items WHERE id = ? AND is_active = 1`, [line.itemId]);
+          const dish = menuById.get(line.itemId);
           if (!dish) throw new Error(`Блюдо не найдено: ${line.itemId}`);
           if (!allowStopped && dish.in_stop_list) {
             throw new Error(`Блюдо «${dish.name}» временно на стопе`);
           }
 
           const addonRows = [];
+          const addonRecipeSnapshots = [];
           for (const addonId of line.addonIds || []) {
-            const addon = await tx.get(`SELECT * FROM addons WHERE id = ? AND is_active = 1`, [addonId]);
+            const addon = addonById.get(addonId);
             if (!addon) throw new Error(`Добавка не найдена: ${addonId}`);
             if (!allowStopped && addon.in_stop_list) {
               throw new Error(`Добавка «${addon.name}» временно на стопе`);
@@ -894,12 +1307,38 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
             addonRows.push({
               id: addon.id,
               name: displayName,
-              priceRub: Number(addon.price_rub),
+              priceRub: Math.round(Number(addon.price_rub)),
+            });
+            addonRecipeSnapshots.push({
+              addonId: addon.id,
+              rows: (addonRecipesMap.get(addon.id) || []).map((r) => ({ ...r })),
             });
           }
 
+          const removedIngredients = Array.isArray(line.removedIngredients) ? line.removedIngredients : [];
+          const removedSet = new Set(removedIngredients.map(normalizeLabel));
+          const recipeSnapshot = (menuRecipesMap.get(dish.id) || []).map((r) => ({ ...r }));
+
+          // Compute frozen COGS in exact integer kopeks
+          let unitCostKopeks = 0;
+          for (const rec of recipeSnapshot) {
+            if (rec.exclusionLabel && removedSet.has(normalizeLabel(rec.exclusionLabel))) {
+              continue;
+            }
+            const rubPerKg = ingCostById.get(rec.ingredientId) || 0;
+            unitCostKopeks += Math.round((rec.grams * rubPerKg * 100) / 1000);
+          }
+          for (const snap of addonRecipeSnapshots) {
+            for (const rec of snap.rows) {
+              const rubPerKg = ingCostById.get(rec.ingredientId) || 0;
+              unitCostKopeks += Math.round((rec.grams * rubPerKg * 100) / 1000);
+            }
+          }
+          const lineCostKopeks = unitCostKopeks * qty;
+          costTotalKopeks += lineCostKopeks;
+
           const addonsSum = addonRows.reduce((sum, a) => sum + a.priceRub, 0);
-          const unitPriceRub = Number(dish.price_rub) + addonsSum;
+          const unitPriceRub = Math.round(Number(dish.price_rub)) + addonsSum;
           const lineTotal = unitPriceRub * qty;
           totalPriceRub += lineTotal;
 
@@ -910,8 +1349,12 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
             quantity: qty,
             unitPriceRub,
             lineTotalRub: lineTotal,
+            unitCostKopeks,
+            lineCostKopeks,
             addons: addonRows,
-            removedIngredients: Array.isArray(line.removedIngredients) ? line.removedIngredients : [],
+            removedIngredients,
+            recipeSnapshot,
+            addonRecipeSnapshots,
           });
         }
 
@@ -919,14 +1362,15 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
           ? Number(requestedWaitMinutes)
           : 15;
         const estimatedReadyAt = new Date(Date.now() + safeWait * 60_000).toISOString();
+        const normPayment = normalizePaymentMethod(paymentMethod);
 
         const inserted = await tx.run(
           `INSERT INTO orders (
             order_number, source, status, user_id, platform, platform_user_id,
-            customer_name, phone, fulfillment, requested_wait_minutes, extra_delay_minutes,
-            estimated_ready_at, comment, total_price_rub, items_json, inventory_deducted,
-            staff_notifications_json, shift_date, created_at
-          ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, '[]', ?, ?)
+            customer_name, phone, fulfillment, payment_method, requested_wait_minutes, extra_delay_minutes,
+            estimated_ready_at, comment, total_price_rub, cost_total_kopeks, idempotency_key, shift_id,
+            items_json, inventory_deducted, staff_notifications_json, shift_date, created_at
+          ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?)
           ${sql.dialect === 'postgres' ? 'RETURNING id' : ''}`,
           [
             orderNumber,
@@ -937,10 +1381,14 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
             customerName || '',
             phone || '',
             fulfillment === 'dine_in' ? 'dine_in' : 'pickup',
+            normPayment,
             safeWait,
             estimatedReadyAt,
             comment || '',
             totalPriceRub,
+            costTotalKopeks,
+            cleanIdempotencyKey,
+            shiftRow ? Number(shiftRow.id) : null,
             JSON.stringify(resolvedItems),
             shiftDate,
             ts,
@@ -948,7 +1396,9 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         );
 
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [inserted.lastInsertRowid]);
-        return mapOrderRow(row);
+        const mapped = mapOrderRow(row);
+        mapped.deduplicated = false;
+        return mapped;
       });
     },
 
@@ -957,7 +1407,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       return row ? mapOrderRow(row) : null;
     },
 
-    async listOrders({ status = 'all', source = 'all', dateFrom = null, dateTo = null, limit = 150 } = {}) {
+    async listOrders({ status = 'all', source = 'all', dateFrom = null, dateTo = null, search = '', limit = 150, offset = 0 } = {}) {
       const conditions = [];
       const params = [];
 
@@ -980,14 +1430,62 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         conditions.push(`shift_date <= ?`);
         params.push(dateTo);
       }
+      const cleanSearch = String(search || '').trim();
+      if (cleanSearch) {
+        conditions.push(`(CAST(order_number AS TEXT) LIKE ? OR LOWER(COALESCE(customer_name, '')) LIKE ? OR COALESCE(phone, '') LIKE ? OR LOWER(COALESCE(comment, '')) LIKE ?)`);
+        const pat = `%${cleanSearch.toLowerCase()}%`;
+        params.push(pat, pat, pat, pat);
+      }
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      params.push(Number(limit));
+      params.push(Math.max(1, Math.min(500, Number(limit) || 150)), Math.max(0, Number(offset) || 0));
       const rows = await sql.all(
-        `SELECT * FROM orders ${whereClause} ORDER BY created_at DESC, id DESC LIMIT ?`,
+        `SELECT * FROM orders ${whereClause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
         params,
       );
       return rows.map(mapOrderRow);
+    },
+
+    async listOrdersPaginated({ status = 'all', source = 'all', dateFrom = null, dateTo = null, search = '', limit = 40, offset = 0 } = {}) {
+      const conditions = [];
+      const params = [];
+      if (status === 'active') conditions.push(`status IN ('pending', 'preparing')`);
+      else if (status && status !== 'all') {
+        conditions.push(`status = ?`);
+        params.push(status);
+      }
+      if (source && source !== 'all') {
+        conditions.push(`source = ?`);
+        params.push(source);
+      }
+      if (dateFrom) {
+        conditions.push(`shift_date >= ?`);
+        params.push(dateFrom);
+      }
+      if (dateTo) {
+        conditions.push(`shift_date <= ?`);
+        params.push(dateTo);
+      }
+      const cleanSearch = String(search || '').trim();
+      if (cleanSearch) {
+        conditions.push(`(CAST(order_number AS TEXT) LIKE ? OR LOWER(COALESCE(customer_name, '')) LIKE ? OR COALESCE(phone, '') LIKE ? OR LOWER(COALESCE(comment, '')) LIKE ?)`);
+        const pat = `%${cleanSearch.toLowerCase()}%`;
+        params.push(pat, pat, pat, pat);
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const countRow = await sql.get(`SELECT COUNT(*) AS cnt FROM orders ${whereClause}`, params);
+      const safeLimit = Math.max(1, Math.min(200, Number(limit) || 40));
+      const safeOffset = Math.max(0, Number(offset) || 0);
+      const rows = await sql.all(
+        `SELECT * FROM orders ${whereClause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+        [...params, safeLimit, safeOffset],
+      );
+      return {
+        orders: rows.map(mapOrderRow),
+        total: Number(countRow?.cnt || 0),
+        limit: safeLimit,
+        offset: safeOffset,
+      };
     },
 
     async listOrdersForUser({ platform, platformUserId }) {
@@ -1035,59 +1533,117 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       });
     },
 
-    async markOrderReady(orderId) {
-      return sql.transaction(async (tx) => {
+    async markOrderReady(orderId, { paymentMethod = null } = {}) {
+      const txResult = await sql.transaction(async (tx) => {
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]);
         if (!row) throw new Error('Order not found');
         if (row.status === 'cancelled') {
-          return { order: mapOrderRow(row), inventoryDeductedNow: false, deductedByIngredient: {} };
+          return {
+            order: mapOrderRow(row),
+            inventoryDeductedNow: false,
+            deductedByIngredient: {},
+            triggeredLowStockAlerts: [],
+            journalMoves: [],
+          };
         }
 
         const shiftDate = await ensureCurrentShift(tx);
+        const shiftRow = await getActiveShiftRow(tx);
         const ts = nowIso();
         let inventoryDeductedNow = false;
         const deductedByIngredient = {};
+        const triggeredLowStockAlerts = [];
+        const journalMoves = [];
 
         if (!row.inventory_deducted) {
           const items = JSON.parse(row.items_json);
+          const needsMenuFallback = items.some(
+            (l) => l.kind === 'shawarma' && !Array.isArray(l.recipeSnapshot),
+          );
+          const needsAddonFallback = items.some(
+            (l) => l.kind === 'shawarma' && !Array.isArray(l.addonRecipeSnapshots),
+          );
+
+          const fallbackMenuMap = new Map();
+          const fallbackAddonMap = new Map();
+          if (needsMenuFallback) {
+            const mRows = await tx.all(`SELECT menu_item_id, ingredient_id, grams, exclusion_label FROM menu_item_recipes`);
+            for (const rec of mRows) {
+              const arr = fallbackMenuMap.get(rec.menu_item_id) || [];
+              arr.push({
+                ingredientId: rec.ingredient_id,
+                grams: roundGrams(rec.grams),
+                exclusionLabel: rec.exclusion_label || null,
+              });
+              fallbackMenuMap.set(rec.menu_item_id, arr);
+            }
+          }
+          if (needsAddonFallback) {
+            const aRows = await tx.all(`SELECT addon_id, ingredient_id, grams FROM addon_recipes`);
+            for (const rec of aRows) {
+              const arr = fallbackAddonMap.get(rec.addon_id) || [];
+              arr.push({ ingredientId: rec.ingredient_id, grams: roundGrams(rec.grams) });
+              fallbackAddonMap.set(rec.addon_id, arr);
+            }
+          }
+
           for (const line of items) {
             if (line.kind !== 'shawarma') continue;
             const qty = Math.max(1, Math.floor(Number(line.quantity || 1)));
             const removedSet = new Set((line.removedIngredients || []).map(normalizeLabel));
 
-            const menuRecRows = await tx.all(
-              `SELECT ingredient_id, grams, exclusion_label FROM menu_item_recipes WHERE menu_item_id = ?`,
-              [line.itemId],
-            );
-            for (const rec of menuRecRows) {
-              if (rec.exclusion_label && removedSet.has(normalizeLabel(rec.exclusion_label))) {
+            const recipeRows = Array.isArray(line.recipeSnapshot)
+              ? line.recipeSnapshot
+              : fallbackMenuMap.get(line.itemId) || [];
+
+            for (const rec of recipeRows) {
+              const exclusion = rec.exclusionLabel ?? rec.exclusion_label ?? null;
+              if (exclusion && removedSet.has(normalizeLabel(exclusion))) {
                 continue;
               }
-              const delta = Number(rec.grams) * qty;
-              deductedByIngredient[rec.ingredient_id] =
-                (deductedByIngredient[rec.ingredient_id] || 0) + delta;
+              const delta = roundGrams(rec.grams) * qty;
+              const ingId = rec.ingredientId ?? rec.ingredient_id;
+              deductedByIngredient[ingId] = (deductedByIngredient[ingId] || 0) + delta;
             }
 
-            for (const addon of line.addons || []) {
-              const addonRecRows = await tx.all(
-                `SELECT ingredient_id, grams FROM addon_recipes WHERE addon_id = ?`,
-                [addon.id],
-              );
-              for (const rec of addonRecRows) {
-                const delta = Number(rec.grams) * qty;
-                deductedByIngredient[rec.ingredient_id] =
-                  (deductedByIngredient[rec.ingredient_id] || 0) + delta;
+            if (Array.isArray(line.addonRecipeSnapshots)) {
+              for (const snap of line.addonRecipeSnapshots) {
+                for (const rec of snap.rows || []) {
+                  const delta = roundGrams(rec.grams) * qty;
+                  deductedByIngredient[rec.ingredientId] =
+                    (deductedByIngredient[rec.ingredientId] || 0) + delta;
+                }
+              }
+            } else {
+              for (const addon of line.addons || []) {
+                for (const rec of fallbackAddonMap.get(addon.id) || []) {
+                  const delta = roundGrams(rec.grams) * qty;
+                  deductedByIngredient[rec.ingredientId] =
+                    (deductedByIngredient[rec.ingredientId] || 0) + delta;
+                }
               }
             }
           }
 
-          for (const [ingredientId, gramsUsed] of Object.entries(deductedByIngredient)) {
+          const allIngredients = await tx.all(`SELECT * FROM ingredients`);
+          const ingById = new Map(allIngredients.map((i) => [i.id, i]));
+
+          for (const [ingredientId, rawGramsUsed] of Object.entries(deductedByIngredient)) {
+            const gramsUsed = roundGrams(rawGramsUsed);
             if (gramsUsed <= 0) continue;
+            const ing = ingById.get(ingredientId);
+            if (!ing) continue;
+            const before = roundGrams(ing.current_grams);
+            const after = roundGrams(before - gramsUsed);
+            const warn = roundGrams(ing.warning_grams || 500);
+            const shouldTriggerLowAlert = after <= warn && Number(ing.low_alert_active || 0) === 0;
+            const nextAlertFlag = shouldTriggerLowAlert ? 1 : Number(ing.low_alert_active || 0);
+
             await tx.run(
               `UPDATE ingredients
-               SET deducted_today_grams = deducted_today_grams + ?, current_grams = current_grams - ?
+               SET deducted_today_grams = deducted_today_grams + ?, current_grams = ?, low_alert_active = ?
                WHERE id = ?`,
-              [gramsUsed, gramsUsed, ingredientId],
+              [gramsUsed, after, nextAlertFlag, ingredientId],
             );
             await tx.run(
               `INSERT INTO inventory_movements (
@@ -1095,36 +1651,186 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
               ) VALUES (?, 'order_deduction', ?, ?, ?, ?, ?)`,
               [ingredientId, -gramsUsed, orderId, `Заказ #${row.order_number}`, shiftDate, ts],
             );
+
+            journalMoves.push({
+              ingredientId,
+              deltaGrams: -gramsUsed,
+              balanceBefore: before,
+              balanceAfter: after,
+              shiftId: shiftRow ? Number(shiftRow.id) : null,
+              shiftDate,
+            });
+            if (shouldTriggerLowAlert) {
+              triggeredLowStockAlerts.push({
+                id: ing.id,
+                name: ing.name,
+                unit: ing.unit,
+                pieceWeightGrams: Number(ing.piece_weight_grams || 0),
+                currentGrams: after,
+                warningGrams: warn,
+              });
+            }
           }
 
           inventoryDeductedNow = true;
         }
 
+        const nextPayment = paymentMethod ? normalizePaymentMethod(paymentMethod) : row.payment_method || 'cash';
         await tx.run(
           `UPDATE orders
-           SET status = 'ready', ready_at = COALESCE(ready_at, ?), inventory_deducted = 1
+           SET status = 'ready', payment_method = ?, ready_at = COALESCE(ready_at, ?), inventory_deducted = 1
            WHERE id = ?`,
-          [ts, orderId],
+          [nextPayment, ts, orderId],
         );
 
         const updated = mapOrderRow(await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]));
-        return { order: updated, inventoryDeductedNow, deductedByIngredient };
+        return {
+          order: updated,
+          inventoryDeductedNow,
+          deductedByIngredient,
+          triggeredLowStockAlerts,
+          journalMoves,
+        };
       });
+
+      if (txResult.inventoryDeductedNow && txResult.journalMoves.length > 0) {
+        for (const jm of txResult.journalMoves) {
+          recordBlackBoxMutation({
+            actor: 'kitchen',
+            reason: `order_ready:#${txResult.order.orderNumber}`,
+            orderId: txResult.order.id,
+            shiftId: jm.shiftId,
+            shiftDate: jm.shiftDate,
+            ingredientId: jm.ingredientId,
+            deltaGrams: jm.deltaGrams,
+            balanceBefore: jm.balanceBefore,
+            balanceAfter: jm.balanceAfter,
+          });
+        }
+      }
+
+      return {
+        order: txResult.order,
+        inventoryDeductedNow: txResult.inventoryDeductedNow,
+        deductedByIngredient: txResult.deductedByIngredient,
+        triggeredLowStockAlerts: txResult.triggeredLowStockAlerts,
+      };
     },
 
-    async cancelOrder(orderId) {
-      return sql.transaction(async (tx) => {
+    async cancelOrder(orderId, { stockAction = null, actorUserId = null } = {}) {
+      const txResult = await sql.transaction(async (tx) => {
         const row = await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]);
         if (!row) throw new Error('Order not found');
-        if (row.status === 'ready') {
-          throw new Error('Cannot cancel an already completed order');
+        if (row.status === 'cancelled') {
+          return { order: mapOrderRow(row), journalMoves: [] };
         }
+
+        const shiftDate = await ensureCurrentShift(tx);
+        const shiftRow = await getActiveShiftRow(tx);
+        const ts = nowIso();
+        const journalMoves = [];
+
+        let resolvedAction = 'none';
+        if (row.inventory_deducted) {
+          if (stockAction !== 'return' && stockAction !== 'writeoff') {
+            const err = new Error(
+              'Заказ уже списан со склада. Выберите действие: вернуть продукты на склад или списать в порчу/брак',
+            );
+            err.statusCode = 400;
+            throw err;
+          }
+          resolvedAction = stockAction;
+
+          const dedRows = await tx.all(
+            `SELECT ingredient_id, grams_delta FROM inventory_movements WHERE order_id = ? AND movement_type = 'order_deduction'`,
+            [orderId],
+          );
+          const allIngs = await tx.all(`SELECT * FROM ingredients`);
+          const ingById = new Map(allIngs.map((i) => [i.id, i]));
+
+          for (const d of dedRows) {
+            const used = Math.abs(roundGrams(d.grams_delta));
+            if (used <= 0) continue;
+            const ing = ingById.get(d.ingredient_id);
+            if (!ing) continue;
+            const before = roundGrams(ing.current_grams);
+
+            if (stockAction === 'return') {
+              const after = roundGrams(before + used);
+              const resetAlert = after > Number(ing.warning_grams || 500) ? 0 : Number(ing.low_alert_active || 0);
+              await tx.run(
+                `UPDATE ingredients
+                 SET deducted_today_grams = MAX(0, deducted_today_grams - ?), current_grams = ?, low_alert_active = ?
+                 WHERE id = ?`,
+                [used, after, resetAlert, ing.id],
+              );
+              await tx.run(
+                `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, order_id, actor_user_id, note, shift_date, created_at)
+                 VALUES (?, 'order_return', ?, ?, ?, ?, ?, ?)`,
+                [ing.id, used, orderId, actorUserId, `Возврат при отмене #${row.order_number}`, shiftDate, ts],
+              );
+              journalMoves.push({
+                ingredientId: ing.id,
+                deltaGrams: used,
+                balanceBefore: before,
+                balanceAfter: after,
+                shiftId: shiftRow ? Number(shiftRow.id) : null,
+                shiftDate,
+                reason: `order_cancel_return:#${row.order_number}`,
+              });
+            } else {
+              // 'writeoff': shift grams from order sales deduction to manual writeoff/spoilage; stock stays physically used
+              await tx.run(
+                `UPDATE ingredients
+                 SET deducted_today_grams = MAX(0, deducted_today_grams - ?),
+                     manual_deducted_grams = manual_deducted_grams + ?
+                 WHERE id = ?`,
+                [used, used, ing.id],
+              );
+              await tx.run(
+                `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, order_id, actor_user_id, note, shift_date, created_at)
+                 VALUES (?, 'write_off', ?, ?, ?, ?, ?, ?)`,
+                [ing.id, -used, orderId, actorUserId, `Отмена заказа #${row.order_number} (порча/брак)`, shiftDate, ts],
+              );
+              journalMoves.push({
+                ingredientId: ing.id,
+                deltaGrams: 0,
+                balanceBefore: before,
+                balanceAfter: before,
+                shiftId: shiftRow ? Number(shiftRow.id) : null,
+                shiftDate,
+                reason: `order_cancel_writeoff:#${row.order_number}`,
+              });
+            }
+          }
+        }
+
         await tx.run(
-          `UPDATE orders SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, ?) WHERE id = ?`,
-          [nowIso(), orderId],
+          `UPDATE orders
+           SET status = 'cancelled', cancel_stock_action = ?, cancelled_at = COALESCE(cancelled_at, ?)
+           WHERE id = ?`,
+          [resolvedAction, ts, orderId],
         );
-        return mapOrderRow(await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]));
+        return {
+          order: mapOrderRow(await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId])),
+          journalMoves,
+        };
       });
+
+      for (const jm of txResult.journalMoves) {
+        recordBlackBoxMutation({
+          actor: actorUserId ? `user:${actorUserId}` : 'kitchen',
+          reason: jm.reason,
+          orderId: txResult.order.id,
+          shiftId: jm.shiftId,
+          shiftDate: jm.shiftDate,
+          ingredientId: jm.ingredientId,
+          deltaGrams: jm.deltaGrams,
+          balanceBefore: jm.balanceBefore,
+          balanceAfter: jm.balanceAfter,
+        });
+      }
+      return txResult.order;
     },
 
     async saveOrderStaffNotifications(orderId, notifications) {
@@ -1134,30 +1840,123 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
       ]);
     },
 
+    async getShiftStatus() {
+      const shiftDate = todayStr();
+      const [activeShift, unclosedPrevRows, activeOrders] = await Promise.all([
+        sql.get(`SELECT * FROM shifts WHERE shift_date = ?`, [shiftDate]),
+        sql.all(`SELECT * FROM shifts WHERE shift_date < ? AND status = 'open' ORDER BY shift_date DESC`, [
+          shiftDate,
+        ]),
+        sql.all(
+          `SELECT id, order_number, status, source, total_price_rub FROM orders WHERE status IN ('pending', 'preparing') ORDER BY id ASC`,
+        ),
+      ]);
+      return {
+        shiftDate,
+        activeShift: activeShift
+          ? {
+              id: Number(activeShift.id),
+              shiftDate: activeShift.shift_date,
+              status: activeShift.status,
+              openedAt: activeShift.opened_at,
+              closedAt: activeShift.closed_at || null,
+            }
+          : null,
+        unclosedPreviousShifts: unclosedPrevRows.map((s) => ({
+          id: Number(s.id),
+          shiftDate: s.shift_date,
+          openedAt: s.opened_at,
+        })),
+        unfinishedOrders: activeOrders.map((o) => ({
+          id: Number(o.id),
+          orderNumber: Number(o.order_number),
+          status: o.status,
+          source: o.source,
+          totalPriceRub: Number(o.total_price_rub),
+        })),
+      };
+    },
+
+    async closeShift({ actorUserId = null, note = '', force = false, closeDate = null } = {}) {
+      const targetDate = closeDate || todayStr();
+      const status = await this.getShiftStatus();
+      if (!force && !closeDate && status.unfinishedOrders.length > 0) {
+        return {
+          ok: false,
+          warning: 'UNFINISHED_ORDERS',
+          unfinishedOrders: status.unfinishedOrders,
+        };
+      }
+      const ts = nowIso();
+      await sql.run(
+        `UPDATE shifts
+         SET status = 'closed', closed_at = ?, closed_by_user_id = ?, close_note = ?
+         WHERE shift_date = ?`,
+        [ts, actorUserId, String(note || '').trim(), targetDate],
+      );
+      // Close any older lingering open shifts if explicitly forced on current close
+      if (force && !closeDate) {
+        await sql.run(
+          `UPDATE shifts SET status = 'closed', closed_at = ?, close_note = COALESCE(close_note, 'Автозакрытие со сменой') WHERE shift_date < ? AND status = 'open'`,
+          [ts, targetDate],
+        );
+      }
+      if (blackBox) {
+        const ingredients = await this.listIngredients();
+        blackBox.captureSnapshot({
+          reason: 'shift_close',
+          shiftDate: targetDate,
+          shiftId: status.activeShift?.id || null,
+          ingredients,
+        });
+      }
+      return { ok: true, shiftDate: targetDate, closedAt: ts };
+    },
+
     async getEveningReport({ dateFrom = null, dateTo = null } = {}) {
       const targetDate = dateFrom || todayStr();
       const endDate = dateTo || targetDate;
 
-      const ingredients = await this.listIngredients();
-      const settings = await this.getShopSettings();
-      const rows = await sql.all(
-        `SELECT source, status, total_price_rub, items_json
-         FROM orders
-         WHERE shift_date >= ? AND shift_date <= ? AND status <> 'cancelled'`,
-        [targetDate, endDate],
-      );
+      const [ingredients, settings, shiftStatus, rows] = await Promise.all([
+        this.listIngredients(),
+        this.getShopSettings(),
+        this.getShiftStatus(),
+        sql.all(
+          `SELECT source, status, payment_method, total_price_rub, cost_total_kopeks, items_json
+           FROM orders
+           WHERE shift_date >= ? AND shift_date <= ?`,
+          [targetDate, endDate],
+        ),
+      ]);
 
       let totalRevenueRub = 0;
       let onlineRevenueRub = 0;
       let windowRevenueRub = 0;
       let onlineCount = 0;
       let windowCount = 0;
+      let cancelledCount = 0;
+      let cancelledAmountRub = 0;
+      let costTotalKopeks = 0;
+      const bySource = { telegram: 0, max: 0, web: 0, window: 0 };
+      const byPayment = { cash: 0, transfer: 0, card: 0 };
       const soldMap = new Map();
 
       for (const row of rows) {
-        const price = Number(row.total_price_rub);
+        const price = Math.round(Number(row.total_price_rub || 0));
+        if (row.status === 'cancelled') {
+          cancelledCount += 1;
+          cancelledAmountRub += price;
+          continue;
+        }
+
         totalRevenueRub += price;
-        const isWindow = row.source === 'window';
+        costTotalKopeks += Number(row.cost_total_kopeks || 0);
+        const src = String(row.source || 'web');
+        bySource[src] = (bySource[src] || 0) + price;
+        const pay = normalizePaymentMethod(row.payment_method);
+        byPayment[pay] = (byPayment[pay] || 0) + price;
+
+        const isWindow = src === 'window';
         if (isWindow) {
           windowRevenueRub += price;
           windowCount += 1;
@@ -1182,7 +1981,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
           prev.totalQty += qty;
           if (isWindow) prev.windowQty += qty;
           else prev.onlineQty += qty;
-          prev.revenueRub += Number(line.lineTotalRub || 0);
+          prev.revenueRub += Math.round(Number(line.lineTotalRub || 0));
           soldMap.set(key, prev);
         }
       }
@@ -1192,22 +1991,28 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         `SELECT m.*, i.name AS ingredient_name
          FROM inventory_movements m
          LEFT JOIN ingredients i ON i.id = m.ingredient_id
-         WHERE m.shift_date >= ? AND m.shift_date <= ? AND m.movement_type IN ('write_off', 'restock', 'shift_open')
+         WHERE m.shift_date >= ? AND m.shift_date <= ? AND m.movement_type IN ('write_off', 'restock', 'shift_open', 'order_return')
          ORDER BY m.id DESC
-         LIMIT 30`,
+         LIMIT 40`,
         [targetDate, endDate],
       );
 
       const ordersCount = onlineCount + windowCount;
       const averageCheckRub = ordersCount > 0 ? Math.round(totalRevenueRub / ordersCount) : 0;
-
       const discrepancies = ingredients.filter(
         (i) => i.discrepancyGrams !== null && i.discrepancyGrams !== 0,
       );
+      const totalDiscrepancyCostRub =
+        Math.round(
+          discrepancies.reduce((sum, d) => sum + Number(d.discrepancyCostRub || 0), 0) * 100,
+        ) / 100;
+
       const summaryLines = [
         `Любо-Шаурма • Отчёт за смену ${targetDate}${endDate !== targetDate ? ` – ${endDate}` : ''}`,
         `Выручка: ${totalRevenueRub} ₽ (заказов: ${ordersCount}, ср. чек: ${averageCheckRub} ₽)`,
         `Онлайн: ${onlineRevenueRub} ₽ (${onlineCount} зак.) · Окно: ${windowRevenueRub} ₽ (${windowCount} зак.)`,
+        `Касса: Нал ${byPayment.cash} ₽ · Перевод ${byPayment.transfer} ₽ · Карта ${byPayment.card} ₽`,
+        ...(cancelledCount > 0 ? [`Отменено: ${cancelledCount} зак. на ${cancelledAmountRub} ₽`] : []),
         '',
         'Продано по позициям:',
         ...(soldByMenuItem.length > 0
@@ -1218,10 +2023,11 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         '',
         'Расхождения на закрытии:',
         ...(discrepancies.length > 0
-          ? discrepancies.map(
-              (d) =>
-                `• ${d.name}: ${d.discrepancyGrams > 0 ? `+${d.discrepancyGrams}` : d.discrepancyGrams} г (план ${d.expectedGrams} г / факт ${d.actualClosingGrams} г)`,
-            )
+          ? discrepancies.map((d) => {
+              const costNote =
+                d.discrepancyCostRub !== null ? ` (${d.discrepancyCostRub > 0 ? '+' : ''}${d.discrepancyCostRub} ₽)` : '';
+              return `• ${d.name}: ${d.discrepancyGrams > 0 ? `+${d.discrepancyGrams}` : d.discrepancyGrams} г${costNote} (план ${d.expectedGrams} г / факт ${d.actualClosingGrams} г)`;
+            })
           : ['• Без расхождений / сверка не заполнялась']),
       ];
 
@@ -1229,6 +2035,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
         shiftDate: targetDate,
         endDate,
         cookCanEditStock: settings.cookCanEditStock,
+        shiftStatus,
         ingredients,
         soldByMenuItem,
         recentMovements: recentMovements.map((m) => ({
@@ -1236,7 +2043,7 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
           ingredientId: m.ingredient_id,
           ingredientName: m.ingredient_name || m.ingredient_id,
           movementType: m.movement_type,
-          gramsDelta: Number(m.grams_delta),
+          gramsDelta: roundGrams(m.grams_delta),
           note: m.note || '',
           createdAt: m.created_at,
         })),
@@ -1249,8 +2056,176 @@ export async function createDatabase({ databaseUrl, adminIds, shopConfig }) {
           onlineCount,
           windowCount,
           averageCheckRub,
+          cancelledCount,
+          cancelledAmountRub,
+          costTotalRub: Math.round(costTotalKopeks) / 100,
+          totalDiscrepancyCostRub,
+          bySource,
+          byPayment,
         },
       };
+    },
+
+    async restoreStockFromSnapshot({ snapshotIngredients = [], actorUserId = null, reason = 'restore' }) {
+      const currentBefore = await this.listIngredients();
+      if (blackBox) {
+        blackBox.captureSnapshot({
+          reason: 'pre_reset',
+          ingredients: currentBefore,
+        });
+      }
+
+      const result = await sql.transaction(async (tx) => {
+        const shiftDate = await ensureCurrentShift(tx);
+        const shiftRow = await getActiveShiftRow(tx);
+        const ts = nowIso();
+        const beforeById = new Map(currentBefore.map((i) => [i.id, i]));
+        const applied = [];
+
+        for (const row of snapshotIngredients) {
+          if (!row?.id) continue;
+          const prev = beforeById.get(row.id);
+          if (!prev) continue;
+          const nextCurrent = roundGrams(row.currentGrams);
+          const nextMorning = row.morningGrams !== undefined ? roundGrams(row.morningGrams) : nextCurrent;
+          const nextAdded = row.addedTodayGrams !== undefined ? roundGrams(row.addedTodayGrams) : 0;
+          const nextDed = row.deductedTodayGrams !== undefined ? roundGrams(row.deductedTodayGrams) : 0;
+          const nextManual = row.manualDeductedTodayGrams !== undefined ? roundGrams(row.manualDeductedTodayGrams) : 0;
+          const alertFlag = nextCurrent <= prev.warningGrams ? 1 : 0;
+
+          await tx.run(
+            `UPDATE ingredients
+             SET morning_grams = ?, added_today_grams = ?, deducted_today_grams = ?,
+                 manual_deducted_grams = ?, current_grams = ?, actual_closing_grams = NULL, low_alert_active = ?
+             WHERE id = ?`,
+            [nextMorning, nextAdded, nextDed, nextManual, nextCurrent, alertFlag, prev.id],
+          );
+          await tx.run(
+            `INSERT INTO inventory_movements (ingredient_id, movement_type, grams_delta, actor_user_id, note, shift_date, created_at)
+             VALUES (?, 'restore', ?, ?, ?, ?, ?)`,
+            [prev.id, nextCurrent - prev.currentGrams, actorUserId, `Откат из снимка (${reason})`, shiftDate, ts],
+          );
+          applied.push({
+            id: prev.id,
+            name: prev.name,
+            beforeGrams: prev.currentGrams,
+            afterGrams: nextCurrent,
+            deltaGrams: nextCurrent - prev.currentGrams,
+          });
+        }
+        const refreshed = (await tx.all(`SELECT * FROM ingredients ORDER BY name ASC`)).map(mapIngredientRow);
+        return {
+          ingredients: refreshed,
+          applied,
+          shiftDate,
+          shiftId: shiftRow ? Number(shiftRow.id) : null,
+        };
+      });
+
+      if (blackBox) {
+        blackBox.releaseProtectionAfterExplicitReset();
+        for (const item of result.applied) {
+          blackBox.appendJournalEntry({
+            actor: actorUserId ? `user:${actorUserId}` : 'cli:restore-stock',
+            reason: `restore:${reason}`,
+            shiftId: result.shiftId,
+            shiftDate: result.shiftDate,
+            ingredientId: item.id,
+            deltaGrams: item.deltaGrams,
+            balanceBefore: item.beforeGrams,
+            balanceAfter: item.afterGrams,
+          });
+        }
+        blackBox.captureSnapshot({
+          reason: 'stock_change',
+          shiftId: result.shiftId,
+          shiftDate: result.shiftDate,
+          ingredients: result.ingredients,
+        });
+      }
+
+      return result;
+    },
+
+    async cleanStartReset({ actorUserId = null } = {}) {
+      const beforeIngredients = await this.listIngredients();
+      if (blackBox) {
+        blackBox.captureSnapshot({
+          reason: 'pre_reset',
+          ingredients: beforeIngredients,
+        });
+      }
+
+      const result = await sql.transaction(async (tx) => {
+        const shiftDate = todayStr();
+        const ts = nowIso();
+        await tx.run(`DELETE FROM inventory_movements`);
+        await tx.run(`DELETE FROM orders`);
+        await tx.run(`DELETE FROM shifts`);
+        await tx.run(`DELETE FROM staff_link_codes`);
+        await tx.run(
+          `INSERT INTO shop_settings (key, value) VALUES ('next_order_number', '104')
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        );
+        await tx.run(
+          `UPDATE ingredients
+           SET morning_grams = current_grams, added_today_grams = 0, deducted_today_grams = 0,
+               manual_deducted_grams = 0, actual_closing_grams = NULL, shift_date = ?`,
+          [shiftDate],
+        );
+        await tx.run(
+          `INSERT INTO shifts (shift_date, status, opened_at, open_note)
+           VALUES (?, 'open', ?, 'Чистый старт')`,
+          [shiftDate, ts],
+        );
+        return {
+          shiftDate,
+          ingredients: (await tx.all(`SELECT * FROM ingredients ORDER BY name ASC`)).map(mapIngredientRow),
+        };
+      });
+
+      if (blackBox) {
+        blackBox.appendJournalEntry({
+          actor: actorUserId ? `user:${actorUserId}` : 'superadmin',
+          reason: 'clean_start_reset',
+          shiftDate: result.shiftDate,
+          ingredientId: '*',
+          deltaGrams: 0,
+          balanceBefore: 0,
+          balanceAfter: 0,
+        });
+        blackBox.captureSnapshot({
+          reason: 'shift_open',
+          shiftDate: result.shiftDate,
+          ingredients: result.ingredients,
+        });
+      }
+      return { ok: true, shiftDate: result.shiftDate };
+    },
+
+    async captureStockSnapshot(reason = 'manual') {
+      if (!blackBox) return null;
+      const [ingredients, lastOrd, shiftRow] = await Promise.all([
+        this.listIngredients(),
+        sql.get(`SELECT id FROM orders ORDER BY id DESC LIMIT 1`),
+        getActiveShiftRow(),
+      ]);
+      return blackBox.captureSnapshot({
+        reason,
+        shiftId: shiftRow ? Number(shiftRow.id) : null,
+        shiftDate: shiftRow?.shift_date || todayStr(),
+        lastOrderId: lastOrd ? Number(lastOrd.id) : null,
+        ingredients,
+      });
+    },
+
+    async backupDatabaseToFile(destFilePath) {
+      return sql.backupToFile(destFilePath);
+    },
+
+    async ping() {
+      const row = await sql.get(`SELECT 1 AS ok`);
+      return Boolean(row?.ok === 1 || row?.ok === '1');
     },
 
     async close() {

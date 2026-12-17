@@ -27,10 +27,12 @@ describe('botLogic', () => {
     assert.equal(payload.menu_button.web_app.url, 'https://example.trycloudflare.com');
   });
 
-  it('builds /start command payload', () => {
+  it('builds /start, /id, and /link commands payload', () => {
     const payload = buildCommandsPayload();
-    assert.equal(payload.commands.length, 1);
+    assert.equal(payload.commands.length, 3);
     assert.equal(payload.commands[0].command, 'start');
+    assert.equal(payload.commands[1].command, 'id');
+    assert.equal(payload.commands[2].command, 'link');
   });
 
   it('appends or updates ?v= cache-buster without clobbering ?api=', () => {

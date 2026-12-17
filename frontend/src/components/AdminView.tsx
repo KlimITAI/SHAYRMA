@@ -9,7 +9,11 @@ import { AdminStaffTab } from './admin/AdminStaffTab';
 type AdminTabId = 'orders' | 'inventory' | 'reconcile' | 'menu' | 'staff';
 
 interface AdminViewProps {
-  refreshKey: number;
+  refreshKey?: number;
+  ordersRefreshKey?: number;
+  inventoryRefreshKey?: number;
+  catalogRefreshKey?: number;
+  isEnvSuperAdmin?: boolean;
   onCreateFakeTestOrder: () => Promise<void>;
   onCatalogChanged: () => Promise<void>;
 }
@@ -23,12 +27,30 @@ const ADMIN_TABS: Array<{ id: AdminTabId; label: string; icon: typeof ClipboardL
 ];
 
 export function AdminView({
-  refreshKey,
+  refreshKey = 0,
+  ordersRefreshKey = 0,
+  inventoryRefreshKey = 0,
+  catalogRefreshKey = 0,
+  isEnvSuperAdmin = false,
   onCreateFakeTestOrder,
   onCatalogChanged,
 }: AdminViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTabId>('orders');
   const [testingOrder, setTestingOrder] = useState(false);
+  const [tabDirty, setTabDirty] = useState(false);
+
+  const handleTabSwitch = (nextTab: AdminTabId) => {
+    if (nextTab === activeTab) return;
+    if (
+      tabDirty &&
+      typeof window !== 'undefined' &&
+      !window.confirm('Есть несохранённые изменения на вкладке. Переключиться без сохранения?')
+    ) {
+      return;
+    }
+    setTabDirty(false);
+    setActiveTab(nextTab);
+  };
 
   return (
     <div className="px-4 py-4 space-y-4">
@@ -65,7 +87,7 @@ export function AdminView({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleTabSwitch(tab.id)}
                 className={
                   active
                     ? 'inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#C8232C] px-3.5 text-[12.5px] font-bold text-white'
@@ -80,13 +102,28 @@ export function AdminView({
         </div>
       </div>
 
-      {activeTab === 'orders' ? <AdminOrdersTab refreshKey={refreshKey} /> : null}
-      {activeTab === 'inventory' ? (
-        <AdminInventoryTab refreshKey={refreshKey} onCatalogChanged={onCatalogChanged} />
+      {activeTab === 'orders' ? (
+        <AdminOrdersTab refreshKey={refreshKey + ordersRefreshKey} />
       ) : null}
-      {activeTab === 'reconcile' ? <AdminReconciliationTab refreshKey={refreshKey} /> : null}
+      {activeTab === 'inventory' ? (
+        <AdminInventoryTab
+          refreshKey={refreshKey + inventoryRefreshKey}
+          onCatalogChanged={onCatalogChanged}
+          onDirtyChange={setTabDirty}
+        />
+      ) : null}
+      {activeTab === 'reconcile' ? (
+        <AdminReconciliationTab
+          refreshKey={refreshKey + ordersRefreshKey + inventoryRefreshKey}
+          isEnvSuperAdmin={isEnvSuperAdmin}
+          onDirtyChange={setTabDirty}
+        />
+      ) : null}
       {activeTab === 'menu' ? (
-        <AdminMenuRecipesTab refreshKey={refreshKey} onCatalogChanged={onCatalogChanged} />
+        <AdminMenuRecipesTab
+          refreshKey={refreshKey + catalogRefreshKey}
+          onCatalogChanged={onCatalogChanged}
+        />
       ) : null}
       {activeTab === 'staff' ? <AdminStaffTab refreshKey={refreshKey} /> : null}
     </div>

@@ -120,9 +120,33 @@ export function buildSchemaStatements(dialect) {
       ready_at TEXT,
       cancelled_at TEXT
     )`,
+    `CREATE TABLE IF NOT EXISTS shifts (
+      id ${autoId},
+      shift_date TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'open',
+      opened_at TEXT NOT NULL,
+      closed_at TEXT,
+      closed_by_user_id INTEGER,
+      open_note TEXT,
+      close_note TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS staff_link_codes (
+      code TEXT PRIMARY KEY,
+      target_role TEXT NOT NULL DEFAULT 'cook',
+      target_name TEXT,
+      created_by_user_id INTEGER,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      used_by_platform TEXT,
+      used_by_user_id INTEGER,
+      created_at TEXT NOT NULL
+    )`,
     `CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders (status, created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_platform_user ON orders (platform, platform_user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_movements_shift ON inventory_movements (shift_date, ingredient_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_orders_shift_status ON orders (shift_date, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders (user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)`,
   ];
 }
 
@@ -132,24 +156,55 @@ const INGREDIENT_MIGRATION_COLUMNS = [
   ['warning_grams', 'INTEGER NOT NULL DEFAULT 500'],
   ['target_grams', 'INTEGER NOT NULL DEFAULT 3000'],
   ['actual_closing_grams', 'INTEGER'],
+  ['cost_price_rub_per_kg', 'INTEGER NOT NULL DEFAULT 0'],
+  ['low_alert_active', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
+const ORDER_MIGRATION_COLUMNS = [
+  ['idempotency_key', 'TEXT'],
+  ['payment_method', "TEXT DEFAULT 'cash'"],
+  ['shift_id', 'INTEGER'],
+  ['cancel_stock_action', 'TEXT'],
+  ['cost_total_kopeks', 'INTEGER NOT NULL DEFAULT 0'],
+];
+
+const USER_MIGRATION_COLUMNS = [
+  ['linked_telegram_id', 'TEXT'],
+  ['linked_max_id', 'TEXT'],
+];
+
+async function applyAdditiveColumns(sql, tableName, columns) {
+  if (sql.dialect === 'postgres') {
+    for (const [col, def] of columns) {
+      await sql.exec(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS ${col} ${def}`);
+    }
+    return;
+  }
+  const existingCols = await sql.all(`PRAGMA table_info(${tableName})`);
+  const colNames = new Set(existingCols.map((c) => c.name));
+  for (const [col, def] of columns) {
+    if (!colNames.has(col)) {
+      await sql.exec(`ALTER TABLE ${tableName} ADD COLUMN ${col} ${def}`);
+    }
+  }
+}
+
 /**
- * Safely adds newer inventory columns to existing SQLite / PostgreSQL databases without data loss.
+ * Safely adds newer schema columns & indexes to existing SQLite / PostgreSQL databases without data loss.
  */
 export async function ensureSchemaMigrations(sql) {
-  if (sql.dialect === 'postgres') {
-    for (const [col, def] of INGREDIENT_MIGRATION_COLUMNS) {
-      await sql.exec(`ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS ${col} ${def}`);
-    }
-  } else {
-    const existingCols = await sql.all(`PRAGMA table_info(ingredients)`);
-    const colNames = new Set(existingCols.map((c) => c.name));
-    for (const [col, def] of INGREDIENT_MIGRATION_COLUMNS) {
-      if (!colNames.has(col)) {
-        await sql.exec(`ALTER TABLE ingredients ADD COLUMN ${col} ${def}`);
-      }
-    }
+  await applyAdditiveColumns(sql, 'ingredients', INGREDIENT_MIGRATION_COLUMNS);
+  await applyAdditiveColumns(sql, 'orders', ORDER_MIGRATION_COLUMNS);
+  await applyAdditiveColumns(sql, 'users', USER_MIGRATION_COLUMNS);
+
+  const postMigrationIndexes = [
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency ON orders (idempotency_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_orders_shift_id ON orders (shift_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_users_linked_tg ON users (linked_telegram_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_users_linked_max ON users (linked_max_id)`,
+  ];
+  for (const idxSql of postMigrationIndexes) {
+    await sql.exec(idxSql);
   }
 
   await sql.run(
