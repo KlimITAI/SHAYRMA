@@ -1,5 +1,4 @@
 import { buildCommandsPayload } from '../../../bot/botLogic.mjs';
-import { buildMaxCommandsPayload } from '../../../bot/maxLogic.mjs';
 
 /**
  * Starts Telegram and MAX bot webhook registration or long-polling loops cleanly inside the backend process.
@@ -106,11 +105,6 @@ export function startBotWorkers({ config, botHandler, fetchFn = globalThis.fetch
       try {
         const me = await maxCall('GET', '/me');
         const appTarget = config.maxBotUsername || me?.username || config.miniAppUrl;
-        try {
-          await maxCall('PATCH', '/me', { commands: buildMaxCommandsPayload() });
-        } catch {
-          // Optional command metadata on MAX
-        }
 
         if (config.botMode === 'webhook' && config.publicUrl) {
           await maxCall('POST', '/subscriptions', {

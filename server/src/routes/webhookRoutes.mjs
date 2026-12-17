@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { buildMenuButtonPayload, buildWelcomePayload } from '../../../bot/botLogic.mjs';
+import {
+  MENU_CTA_LABEL,
+  WELCOME_TEXT,
+  appendVersionParam,
+  buildMenuButtonPayload,
+  buildWelcomePayload,
+} from '../../../bot/botLogic.mjs';
 import { buildMaxWelcomePayload, extractMaxReplyTarget } from '../../../bot/maxLogic.mjs';
 
 function timingSafeSecretEqual(a, b) {
@@ -36,10 +42,10 @@ export function createBotUpdateHandler({
   }
 
   async function sendMax(method, pathAndQuery, body) {
-    if (!config.maxBotToken) return;
+    if (!config.maxBotToken) return { ok: false, status: 0 };
     const base = (config.maxApiBase || 'https://platform-api.max.ru').replace(/\/+$/, '');
     try {
-      await fetchFn(`${base}${pathAndQuery}`, {
+      const res = await fetchFn(`${base}${pathAndQuery}`, {
         method,
         headers: {
           Authorization: config.maxBotToken,
@@ -47,8 +53,14 @@ export function createBotUpdateHandler({
         },
         body: JSON.stringify(body),
       });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        console.error(`MAX API ${method} ${pathAndQuery} -> ${res.status}: ${errText}`);
+      }
+      return { ok: Boolean(res.ok), status: Number(res.status || 0) };
     } catch (err) {
       console.error(`MAX webhook call ${method} failed:`, err instanceof Error ? err.message : String(err));
+      return { ok: false, status: 0 };
     }
   }
 
@@ -110,7 +122,12 @@ export function createBotUpdateHandler({
       if (!update || typeof update !== 'object') return;
       if (update.update_type === 'message_callback') {
         const cb = update.callback;
-        await executeStaffAction('max', cb?.user?.user_id, cb?.payload);
+        const result = await executeStaffAction('max', cb?.user?.user_id, cb?.payload);
+        if (cb?.callback_id) {
+          await sendMax('POST', `/answers?callback_id=${encodeURIComponent(String(cb.callback_id))}`, {
+            notification: result.ok ? 'Готово' : 'Нет прав для управления заказом',
+          });
+        }
         return;
       }
 
@@ -129,11 +146,25 @@ export function createBotUpdateHandler({
         ? `user_id=${encodeURIComponent(String(target.userId))}`
         : `chat_id=${encodeURIComponent(String(target.chatId))}`;
       const versionTag = await getCurrentVersionTag();
-      await sendMax(
+      const openAppRes = await sendMax(
         'POST',
         `/messages?${query}`,
         buildMaxWelcomePayload(appTarget || config.maxBotUsername || config.miniAppUrl, versionTag),
       );
+      if (!openAppRes.ok && config.miniAppUrl) {
+        const fallbackUrl = appendVersionParam(config.miniAppUrl, versionTag);
+        await sendMax('POST', `/messages?${query}`, {
+          text: WELCOME_TEXT,
+          attachments: [
+            {
+              type: 'inline_keyboard',
+              payload: {
+                buttons: [[{ type: 'link', text: MENU_CTA_LABEL, url: fallbackUrl }]],
+              },
+            },
+          ],
+        });
+      }
     },
   };
 }
