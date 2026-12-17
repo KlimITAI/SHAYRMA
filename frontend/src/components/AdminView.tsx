@@ -39,7 +39,7 @@ interface AdminViewProps {
 const ADMIN_TABS: Array<{ id: AdminTabId; label: string; icon: typeof ClipboardList }> = [
   { id: 'orders', label: 'Заказы', icon: ClipboardList },
   { id: 'inventory', label: 'Склад', icon: Boxes },
-  { id: 'reconcile', label: 'Касса и смена', icon: ClipboardCheck },
+  { id: 'reconcile', label: 'Касса', icon: ClipboardCheck },
   { id: 'menu', label: 'Меню', icon: Utensils },
   { id: 'customers', label: 'Клиенты', icon: UserCheck },
   { id: 'staff', label: 'Персонал', icon: Users },

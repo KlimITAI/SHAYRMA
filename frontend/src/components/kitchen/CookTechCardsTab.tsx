@@ -46,7 +46,7 @@ export function CookTechCardsTab({
                   <BookOpen className="h-4 w-4 text-[#E5A93C]" aria-hidden="true" />
                   <h2 className="font-display text-[16px] font-black text-white">{dish.name}</h2>
                 </div>
-                <span className="rounded-lg bg-[#141210] px-2.5 py-1 text-[12px] font-extrabold text-[#E5A93C] tabular-nums">
+                <span className="shrink-0 whitespace-nowrap rounded-lg bg-[#141210] px-2.5 py-1 text-[12px] font-extrabold text-[#E5A93C] tabular-nums">
                   {recipeSum > 0 ? recipeSum : dish.weightGrams} г
                 </span>
               </div>
@@ -55,7 +55,7 @@ export function CookTechCardsTab({
                 {rows.map((r) => (
                   <li key={`${r.menuItemId}-${r.ingredientId}`} className="flex items-center justify-between gap-2 rounded-xl bg-[#141210] px-3 py-2">
                     <span className="text-[#F7F2EA]">{ingMap.get(r.ingredientId)?.name || r.ingredientId}</span>
-                    <span className="font-bold text-[#E5A93C] tabular-nums">{r.grams} г</span>
+                    <span className="shrink-0 whitespace-nowrap font-bold text-[#E5A93C] tabular-nums">{r.grams} г</span>
                   </li>
                 ))}
               </ul>

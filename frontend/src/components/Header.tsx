@@ -146,8 +146,8 @@ export function Header({
                 : 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-semibold text-[#B9B0A4] hover:bg-white/[0.04]'
             }
           >
-            <Flame className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Экран кухни</span>
+            <Flame className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="whitespace-nowrap">Кухня</span>
           </button>
 
           {canSeeAdmin ? (
@@ -160,8 +160,8 @@ export function Header({
                   : 'flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-semibold text-[#B9B0A4] hover:bg-white/[0.04]'
               }
             >
-              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Админ-панель</span>
+              <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="whitespace-nowrap">Админка</span>
             </button>
           ) : (
             <div className="flex items-center justify-center text-[11px] font-medium text-[#70675D]">
