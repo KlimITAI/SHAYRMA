@@ -11,7 +11,7 @@ export function startBotWorkers({
   botHandler,
   maxBotContext = null,
   fetchFn = globalThis.fetch,
-  webhookHealthIntervalMs = 15_000,
+  webhookHealthIntervalMs = 5_000,
 }) {
   let stopped = false;
   const activeTimers = new Set();
@@ -71,12 +71,17 @@ export function startBotWorkers({
     botStatus.effectiveMode = modes.every((m) => m === modes[0]) ? modes[0] : modes.join('+');
   }
 
-  function isUnhealthyWebhookInfo(info, expectedUrl = '') {
+  function isUnhealthyWebhookInfo(info, expectedUrl = '', minErrorSec = 0) {
     if (!info || typeof info !== 'object') return false;
     if (expectedUrl && info.url && info.url !== expectedUrl) return false;
     const pending = Number(info.pending_update_count || 0);
     const errMsg = typeof info.last_error_message === 'string' ? info.last_error_message.trim() : '';
-    return pending > 0 && errMsg.length > 0;
+    if (!errMsg) return false;
+    if (pending > 0) return true;
+    const errDate = Number(info.last_error_date || 0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const recentErr = errDate > 0 && nowSec - errDate < 1800 && (!minErrorSec || errDate >= minErrorSec);
+    return recentErr && /timed out|timeout|connection|ssl|certificate|host|refused|reset|bad gateway|502|503|504/i.test(errMsg);
   }
 
   async function tgCall(method, body) {
@@ -155,9 +160,10 @@ export function startBotWorkers({
             fallbackToPolling = true;
             botStatus.telegram.lastError = `Webhook delivery failing (${existingInfo.last_error_message}), using polling`;
             console.warn(
-              `Telegram webhook unhealthy on startup (${existingInfo.last_error_message}, pending=${existingInfo.pending_update_count}) — falling back to polling`,
+              `Telegram webhook unhealthy on startup (${existingInfo.last_error_message}, pending=${existingInfo.pending_update_count || 0}) — falling back to polling`,
             );
           } else {
+            const configuredAtSec = Math.floor(Date.now() / 1000) - 2;
             await tgCall('setWebhook', {
               url: webhookUrl,
               secret_token: config.telegramWebhookSecret,
@@ -173,11 +179,11 @@ export function startBotWorkers({
               await sleepInterruptible(webhookHealthIntervalMs);
               if (stopped) return;
               const healthInfo = await tgCall('getWebhookInfo', {}).catch(() => null);
-              if (isUnhealthyWebhookInfo(healthInfo, webhookUrl)) {
+              if (isUnhealthyWebhookInfo(healthInfo, webhookUrl, configuredAtSec)) {
                 fallbackToPolling = true;
                 botStatus.telegram.lastError = `Webhook delivery failing (${healthInfo.last_error_message}), switched to polling`;
                 console.warn(
-                  `Telegram webhook delivery stalled (${healthInfo.last_error_message}, pending=${healthInfo.pending_update_count}) — switching Telegram bot to long-polling`,
+                  `Telegram webhook delivery stalled (${healthInfo.last_error_message}, pending=${healthInfo.pending_update_count || 0}) — switching Telegram bot to long-polling`,
                 );
                 break;
               }

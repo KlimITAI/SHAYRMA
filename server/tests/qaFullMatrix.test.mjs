@@ -814,4 +814,85 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
       workers.stop();
     }
   });
+
+  it('auto-falls back immediately on startup when Telegram webhook has recent timeout even if pending_update_count is 0', async () => {
+    const publicUrl = 'https://shayrma-viktor1993.msk1.amvera.tech';
+    const webhookUrl = `${publicUrl}/api/webhooks/telegram/sec-tg`;
+    let deletedOnBoot = false;
+    let calledSetWebhook = false;
+
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('api.telegram.org')) {
+        if (u.endsWith('/getMe')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: { id: 1, username: 'tg_boot' } }) };
+        }
+        if (u.endsWith('/getWebhookInfo')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              result: {
+                url: webhookUrl,
+                pending_update_count: 0,
+                last_error_date: Math.floor(Date.now() / 1000) - 120,
+                last_error_message: 'Connection timed out',
+              },
+            }),
+          };
+        }
+        if (u.endsWith('/setWebhook')) {
+          calledSetWebhook = true;
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) };
+        }
+        if (u.endsWith('/deleteWebhook')) {
+          deletedOnBoot = true;
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) };
+        }
+        if (u.endsWith('/getUpdates')) {
+          await new Promise((r) => setTimeout(r, 80));
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) };
+      }
+      if (u.endsWith('/me')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ user_id: 777, username: 'max_test' }) };
+      }
+      if (u.endsWith('/subscriptions')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ subscriptions: [{ url: `${publicUrl}/api/webhooks/max/sec-max` }] }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ success: true }) };
+    };
+
+    const workers = startBotWorkers({
+      config: {
+        botMode: 'webhook',
+        publicUrl,
+        miniAppUrl: publicUrl,
+        telegramBotToken: 'tg-tok',
+        maxBotToken: 'max-tok',
+        botWebhookSecret: 'sec-base',
+        telegramWebhookSecret: 'sec-tg',
+        maxWebhookSecret: 'sec-max',
+        maxApiBase: 'https://platform-api.max.ru',
+      },
+      botHandler: { async handleTelegramUpdate() {}, async handleMaxUpdate() {} },
+      fetchFn: fakeFetch,
+      webhookHealthIntervalMs: 30,
+    });
+
+    try {
+      for (let i = 0; i < 40 && !deletedOnBoot; i += 1) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const st = workers.getStatus();
+      assert.equal(deletedOnBoot, true);
+      assert.equal(calledSetWebhook, false);
+      assert.equal(st.telegram.mode, 'polling');
+      assert.equal(st.max.mode, 'webhook');
+    } finally {
+      workers.stop();
+    }
+  });
 });
