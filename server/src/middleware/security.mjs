@@ -1,19 +1,27 @@
 import zlib from 'node:zlib';
 
 const DEFAULT_ALLOWED_FRAME_ANCESTORS =
-  "'self' https://web.telegram.org https://*.telegram.org https://max.ru https://*.max.ru https://oneme.ru https://*.oneme.ru";
+  "'self' https://web.telegram.org https://*.telegram.org https://t.me https://*.t.me https://max.ru https://*.max.ru https://oneme.ru https://*.oneme.ru https://vk.com https://*.vk.com https://vk.ru https://*.vk.ru";
+
+const DEFAULT_CONNECT_SRC =
+  "'self' https: wss: http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*";
 
 /**
- * Applies production security headers compatible with Telegram and MAX Mini App WebViews/iframes.
+ * Applies production security & cross-origin headers compatible with Telegram and MAX Mini App WebViews/iframes.
  */
 export function securityHeadersMiddleware() {
   return (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
-    // Explicitly never send X-Frame-Options: DENY/SAMEORIGIN so Telegram & MAX Mini App iframes stay allowed.
+    // Explicitly allow cross-origin resource loading for GitHub Pages / Telegram / MAX WebViews
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    // Explicitly omit X-Frame-Options (DENY/SAMEORIGIN) and COOP/COEP restrictions so WebViews & iframes work seamlessly.
     if (!req.path.startsWith('/api')) {
-      res.setHeader('Content-Security-Policy', `frame-ancestors ${DEFAULT_ALLOWED_FRAME_ANCESTORS}`);
+      res.setHeader(
+        'Content-Security-Policy',
+        `frame-ancestors ${DEFAULT_ALLOWED_FRAME_ANCESTORS}; connect-src ${DEFAULT_CONNECT_SRC};`,
+      );
     }
     next();
   };

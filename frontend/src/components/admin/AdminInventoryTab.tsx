@@ -316,14 +316,22 @@ export function AdminInventoryTab({
               checked={report.cookCanEditStock}
               onChange={async (e) => {
                 const enabled = e.target.checked;
-                await apiClient.setCookCanEditStock(enabled);
-                setFeedback(
-                  enabled
-                    ? 'Повару разрешён ввод утренних остатков и прихода'
-                    : 'Редактирование склада поваром отключено',
-                );
-                await loadReport();
-                if (onCatalogChanged) await onCatalogChanged();
+                const prevValue = report.cookCanEditStock;
+                setReport((prev) => (prev ? { ...prev, cookCanEditStock: enabled } : prev));
+                setFeedback(null);
+                try {
+                  await apiClient.setCookCanEditStock(enabled);
+                  setFeedback(
+                    enabled
+                      ? 'Повару разрешён ввод утренних остатков и прихода'
+                      : 'Редактирование склада поваром отключено',
+                  );
+                  await loadReport();
+                  if (onCatalogChanged) await onCatalogChanged();
+                } catch (err) {
+                  setReport((prev) => (prev ? { ...prev, cookCanEditStock: prevValue } : prev));
+                  setFeedback(err instanceof Error ? err.message : 'Не удалось изменить доступ повара к складу');
+                }
               }}
               className="h-4 w-4 accent-[#E5A93C]"
             />

@@ -27,7 +27,11 @@ const API_OVERRIDE_KEY = 'lyubo_api_override';
 
 export function resolveApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
+    const pageOrigin =
+      window.location?.origin && window.location.origin !== 'null' ? window.location.origin : '';
+    const hostname = window.location?.hostname || '';
     const queryApi = new URLSearchParams(window.location.search).get('api');
+
     if (queryApi === 'reset' || queryApi === 'none') {
       try {
         window.sessionStorage.removeItem(API_OVERRIDE_KEY);
@@ -36,6 +40,15 @@ export function resolveApiBaseUrl(): string {
       }
     } else if (queryApi && /^https?:\/\//i.test(queryApi)) {
       const normalized = queryApi.replace(/\/+$/, '');
+      // Redundant ?api= pointing to own origin -> use clean same-origin relative /api calls
+      if (pageOrigin && normalized === pageOrigin) {
+        try {
+          window.sessionStorage.removeItem(API_OVERRIDE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+        return '';
+      }
       try {
         window.sessionStorage.setItem(API_OVERRIDE_KEY, normalized);
       } catch {
@@ -46,13 +59,31 @@ export function resolveApiBaseUrl(): string {
 
     try {
       const saved = window.sessionStorage.getItem(API_OVERRIDE_KEY);
-      if (saved) return saved.replace(/\/+$/, '');
+      if (saved) {
+        const cleanSaved = saved.replace(/\/+$/, '');
+        const envUrl = import.meta.env.VITE_API_URL as string | undefined;
+        // Never allow stale dead localtunnel/trycloudflare overrides in sessionStorage to break production host or VITE_API_URL build
+        const isStaleTunnel = /\.(loca\.lt|trycloudflare\.com)(:\d+)?$/i.test(cleanSaved);
+        if ((hostname.endsWith('.amvera.tech') || Boolean(envUrl)) && isStaleTunnel) {
+          window.sessionStorage.removeItem(API_OVERRIDE_KEY);
+        } else if (pageOrigin && cleanSaved === pageOrigin) {
+          window.sessionStorage.removeItem(API_OVERRIDE_KEY);
+          return '';
+        } else {
+          return cleanSaved;
+        }
+      }
     } catch {
       // Ignore storage errors
     }
   }
   const envUrl = import.meta.env.VITE_API_URL as string | undefined;
-  return envUrl ? envUrl.replace(/\/+$/, '') : '';
+  if (!envUrl) return '';
+  const cleanEnv = envUrl.replace(/\/+$/, '');
+  if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
+    if (cleanEnv === window.location.origin) return '';
+  }
+  return cleanEnv;
 }
 
 export function getStoredSessionToken(): string {
@@ -211,12 +242,28 @@ function formatFallbackHttpMessage(status: number, rawText: string, path: string
   return `Ошибка запроса (${status})${cleanSnippet ? `: ${cleanSnippet}` : ''}`;
 }
 
-async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs = 8000): Promise<T> {
+async function apiRequest<T>(
+  path: string,
+  options: RequestInit = {},
+  timeoutMs = 8000,
+  retryLimit = 3,
+): Promise<T> {
   const base = resolveApiBaseUrl();
+  let targetHostLabel = '';
+  let targetOrigin = '';
+  if (base) {
+    try {
+      const parsedBase = new URL(base);
+      targetHostLabel = parsedBase.host;
+      targetOrigin = parsedBase.origin;
+    } catch {
+      targetHostLabel = base.slice(0, 60);
+    }
+  }
   const token = getStoredSessionToken();
   const method = (options.method || 'GET').toUpperCase();
   const canRetry = isIdempotentRequest(path, method, options.body) && !options.signal;
-  const maxAttempts = canRetry ? 3 : 1;
+  const maxAttempts = canRetry ? Math.max(1, retryLimit) : 1;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
@@ -229,6 +276,8 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
     try {
       const res = await fetch(`${base}${path}`, {
         cache: 'no-store',
+        mode: 'cors',
+        credentials: 'same-origin',
         ...options,
         signal: options.signal || controller.signal,
         headers: {
@@ -241,11 +290,13 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
 
       const rawText = await res.text();
       let data: Record<string, unknown> = {};
+      let invalidJson = false;
       if (rawText) {
         try {
           data = JSON.parse(rawText) as Record<string, unknown>;
         } catch {
           data = {};
+          invalidJson = true;
         }
       }
 
@@ -266,6 +317,22 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
           message: serverErr,
         });
         throw httpErr;
+      }
+      if (invalidJson && rawText.trim().length > 0) {
+        const badPayloadErr = new HttpStatusError(
+          `Сервер${targetHostLabel ? ` (${targetHostLabel})` : ''} вернул не-JSON ответ — проверьте адрес API или VPN`,
+          502,
+          data,
+          path,
+        );
+        logSanitizedApiFailure({
+          method,
+          path,
+          kind: badPayloadErr.kind,
+          status: badPayloadErr.status,
+          message: badPayloadErr.message,
+        });
+        throw badPayloadErr;
       }
       return data as T;
     } catch (error) {
@@ -301,10 +368,17 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
         throw error;
       }
 
+      const pageOrigin =
+        typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+          ? window.location.origin
+          : '';
+      const isCrossOrigin = Boolean(
+        base && (!pageOrigin || (targetOrigin ? targetOrigin !== pageOrigin : !base.startsWith(pageOrigin))),
+      );
       const netErr = new ApiClientError(
-        base && typeof window !== 'undefined' && !base.startsWith(window.location?.origin || '')
-          ? 'Нет соединения с сервером (ошибка сети или CORS-политика)'
-          : 'Нет соединения с сервером — проверьте интернет и попробуйте ещё раз',
+        isCrossOrigin
+          ? `Нет соединения с сервером${targetHostLabel ? ` (${targetHostLabel})` : ''} — ошибка сети, VPN или CORS-политика`
+          : `Нет соединения с сервером${targetHostLabel ? ` (${targetHostLabel})` : ''} — проверьте интернет/VPN и попробуйте ещё раз`,
         {
           kind: 'network',
           status: 0,
@@ -354,7 +428,7 @@ export const apiClient = {
   getAppVersion: () =>
     apiRequest<VersionResponse>(`/api/version?_=${Date.now()}`, {}, 4000),
 
-  bootstrap: () => apiRequest<BootstrapResponse>('/api/bootstrap', {}, 6000),
+  bootstrap: () => apiRequest<BootstrapResponse>('/api/bootstrap', {}, 4000, 2),
 
   authenticatePlatform: async (payload: PlatformAuthPayload) => {
     const data = await apiRequest<{ token: string; user: AuthUser }>(
@@ -363,7 +437,8 @@ export const apiClient = {
         method: 'POST',
         body: JSON.stringify(payload),
       },
-      6000,
+      4000,
+      2,
     );
     setStoredSessionToken(data.token);
     return data;

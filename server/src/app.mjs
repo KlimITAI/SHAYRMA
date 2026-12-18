@@ -31,7 +31,7 @@ function setNoCacheHeaders(res) {
   res.setHeader('Expires', '0');
 }
 
-function buildCorsOptions(config) {
+function buildCorsOptionsDelegate(config) {
   const allowedOrigins = new Set();
   for (const candidate of [config.publicUrl, config.miniAppUrl, ...(config.allowedOrigins || [])]) {
     if (!candidate) continue;
@@ -43,39 +43,72 @@ function buildCorsOptions(config) {
   }
   const extraDefaults = [
     'https://web.telegram.org',
+    'https://telegram.org',
+    'https://t.me',
     'https://max.ru',
     'https://web.max.ru',
+    'https://dev.max.ru',
+    'https://oneme.ru',
+    'https://vk.com',
+    'https://vk.ru',
   ];
   for (const o of extraDefaults) allowedOrigins.add(o);
 
   const allowedOriginPattern =
-    /^https:\/\/[^/]+\.(telegram\.org|t\.me|max\.ru|oneme\.ru|amvera\.tech|github\.io|loca\.lt|trycloudflare\.com)$/i;
+    /^https:\/\/[^/]+\.(telegram\.org|t\.me|max\.ru|oneme\.ru|vk\.ru|vk\.com|vk-apps\.com|mvk\.com|amvera\.tech|github\.io|loca\.lt|trycloudflare\.com)$/i;
 
-  return {
-    origin(origin, callback) {
-      if (!origin || config.devMode) {
-        return callback(null, true);
-      }
-      if (
-        allowedOrigins.has(origin) ||
-        allowedOriginPattern.test(origin) ||
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
-      ) {
-        return callback(null, true);
-      }
+  const allowedHeaders = [
+    'Content-Type',
+    'Authorization',
+    'X-Idempotency-Key',
+    'Idempotency-Key',
+    'x-init-data',
+    'x-platform',
+    'x-max-init-data',
+    'x-telegram-init-data',
+    'X-Request-Id',
+    'X-Requested-With',
+    'bypass-tunnel-reminder',
+  ];
+
+  const isSameHostOrigin = (origin, req) => {
+    const rawForwardedHost = req?.headers?.['x-forwarded-host'];
+    const rawHost = Array.isArray(rawForwardedHost)
+      ? rawForwardedHost[0]
+      : String(rawForwardedHost || req?.headers?.host || '').split(',')[0].trim();
+    if (!rawHost) return false;
+    try {
+      const parsedOrigin = new URL(origin);
+      return parsedOrigin.host.toLowerCase() === rawHost.toLowerCase();
+    } catch {
+      return false;
+    }
+  };
+
+  return (req, callback) => {
+    const origin = req?.headers?.origin;
+    const allowed =
+      !origin ||
+      config.devMode ||
+      (origin !== 'null' &&
+        (allowedOrigins.has(origin) ||
+          allowedOriginPattern.test(origin) ||
+          isSameHostOrigin(origin, req) ||
+          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)));
+
+    if (!allowed) {
       console.warn(`[cors] Blocked unexpected origin: ${origin}`);
-      return callback(null, false);
-    },
-    methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: [
-      'Content-Type',
-      'Authorization',
-      'X-Idempotency-Key',
-      'bypass-tunnel-reminder',
-    ],
-    credentials: true,
-    maxAge: 86400,
-    optionsSuccessStatus: 204,
+      return callback(null, { origin: false });
+    }
+
+    return callback(null, {
+      origin: true,
+      methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+      allowedHeaders,
+      credentials: true,
+      maxAge: 86400,
+      optionsSuccessStatus: 204,
+    });
   };
 }
 
@@ -180,9 +213,16 @@ export async function createServerApp({
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // CORS MUST run FIRST before security, compression, auth, rate-limiters, and routes so preflight & error responses carry CORS headers.
+  app.use(cors(buildCorsOptionsDelegate(config)));
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'OPTIONS') {
+      return res.status(403).json({ error: 'CORS origin denied' });
+    }
+    return next();
+  });
   app.use(securityHeadersMiddleware());
   app.use(gzipCompressionMiddleware());
-  app.use(cors(buildCorsOptions(config)));
   app.use(express.json({ limit: '2mb' }));
   app.use(attachAuthContext(db, config));
 
@@ -227,6 +267,9 @@ export async function createServerApp({
     }),
   );
   app.use('/api/webhooks', createWebhookRoutes({ config, botHandler }));
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found' });
+  });
 
   if (serveStatic && fs.existsSync(frontendDistDir)) {
     const assetsPrefix = `${path.sep}assets${path.sep}`;

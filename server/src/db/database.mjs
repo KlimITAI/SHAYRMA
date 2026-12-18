@@ -1843,7 +1843,20 @@ export async function createDatabase({
           throw err;
         }
         if (row.status === 'cancelled' || row.status === 'ready' || row.status === 'issued') {
-          return mapOrderRow(row);
+          const err = new Error(
+            row.status === 'ready'
+              ? 'Заказ уже готов к выдаче'
+              : row.status === 'issued'
+                ? 'Заказ уже выдан клиенту'
+                : 'Отменённый заказ нельзя принять в работу',
+          );
+          err.statusCode = 409;
+          throw err;
+        }
+        if (row.status === 'preparing') {
+          const already = mapOrderRow(row);
+          Object.defineProperty(already, '_transitionedNow', { value: false, enumerable: false });
+          return already;
         }
         const totalWait = Number(row.requested_wait_minutes) + Number(row.extra_delay_minutes);
         const estimatedReadyAt = new Date(nowFn().getTime() + totalWait * 60_000).toISOString();
@@ -1866,7 +1879,9 @@ export async function createDatabase({
           throw err;
         }
         if (row.status === 'cancelled' || row.status === 'ready' || row.status === 'issued') {
-          return mapOrderRow(row);
+          const err = new Error('Нельзя продлить время для уже завершённого или готового заказа');
+          err.statusCode = 409;
+          throw err;
         }
 
         const baseTime = row.estimated_ready_at ? new Date(row.estimated_ready_at).getTime() : nowFn().getTime();
@@ -1888,14 +1903,15 @@ export async function createDatabase({
           throw err;
         }
         if (row.status === 'cancelled' || row.status === 'issued') {
-          return {
-            order: mapOrderRow(row),
-            inventoryDeductedNow: false,
-            deductedByIngredient: {},
-            triggeredLowStockAlerts: [],
-            journalMoves: [],
-          };
+          const err = new Error(
+            row.status === 'cancelled'
+              ? 'Нельзя отметить готовым уже отменённый заказ'
+              : 'Заказ уже выдан клиенту',
+          );
+          err.statusCode = 409;
+          throw err;
         }
+        const previousStatus = row.status;
 
         const shiftDate = await ensureCurrentShift(tx);
         const shiftRow = await getActiveShiftRow(tx);
@@ -2036,6 +2052,7 @@ export async function createDatabase({
         const updated = mapOrderRow(await tx.get(`SELECT * FROM orders WHERE id = ?`, [orderId]));
         return {
           order: updated,
+          statusTransitionedNow: previousStatus !== 'ready',
           inventoryDeductedNow,
           deductedByIngredient,
           triggeredLowStockAlerts,
@@ -2061,6 +2078,7 @@ export async function createDatabase({
 
       return {
         order: txResult.order,
+        statusTransitionedNow: txResult.statusTransitionedNow,
         inventoryDeductedNow: txResult.inventoryDeductedNow,
         deductedByIngredient: txResult.deductedByIngredient,
         triggeredLowStockAlerts: txResult.triggeredLowStockAlerts,
@@ -2076,7 +2094,9 @@ export async function createDatabase({
           throw err;
         }
         if (row.status === 'issued') {
-          return mapOrderRow(row);
+          const err = new Error('Заказ уже выдан клиенту');
+          err.statusCode = 409;
+          throw err;
         }
         if (row.status === 'cancelled') {
           const err = new Error('Отменённый заказ нельзя отметить выданным');
@@ -2106,7 +2126,9 @@ export async function createDatabase({
           throw err;
         }
         if (row.status === 'cancelled') {
-          return { order: mapOrderRow(row), journalMoves: [] };
+          const err = new Error('Заказ уже отменён');
+          err.statusCode = 409;
+          throw err;
         }
 
         const shiftDate = await ensureCurrentShift(tx);

@@ -77,6 +77,7 @@ export function createPublicRoutes({
             configured: botStatus.telegram.configured,
             connected: botStatus.telegram.connected,
             mode: botStatus.telegram.mode,
+            lastError: botStatus.telegram.lastError || null,
           }
         : { configured: Boolean(config.telegramBotToken) },
       maxBot: botStatus?.max
@@ -84,6 +85,7 @@ export function createPublicRoutes({
             configured: botStatus.max.configured,
             connected: botStatus.max.connected,
             mode: botStatus.max.mode,
+            lastError: botStatus.max.lastError || null,
           }
         : { configured: Boolean(config.maxBotToken) },
       wsClients: wsStats.totalClients,

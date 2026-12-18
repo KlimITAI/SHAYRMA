@@ -20,13 +20,19 @@ export function createOrderService({
   }
 
   async function dispatchNotifications(taskFn) {
-    const job = Promise.resolve()
-      .then(taskFn)
-      .catch((err) => {
-        console.error('Background notification dispatch failed:', err instanceof Error ? err.message : String(err));
-      });
+    let job;
+    try {
+      // Invoke taskFn synchronously so queue jobs are registered before HTTP/webhook resolves or drain() runs
+      job = Promise.resolve(taskFn());
+    } catch (err) {
+      console.error('Background notification dispatch failed:', err instanceof Error ? err.message : String(err));
+      return;
+    }
+    const handled = job.catch((err) => {
+      console.error('Background notification dispatch failed:', err instanceof Error ? err.message : String(err));
+    });
     if (awaitNotifications) {
-      await job;
+      await handled;
     }
   }
 
@@ -196,6 +202,9 @@ export function createOrderService({
 
     async acceptOrder(orderId) {
       const order = await db.acceptOrder(orderId);
+      if (order._transitionedNow === false) {
+        return order;
+      }
       broadcastOrderUpdate(order, 'order:updated');
       await dispatchNotifications(() =>
         Promise.allSettled([
@@ -220,6 +229,9 @@ export function createOrderService({
 
     async markOrderReady(orderId, options = {}) {
       const result = await db.markOrderReady(orderId, options);
+      if (result.statusTransitionedNow === false && !result.inventoryDeductedNow) {
+        return result;
+      }
       broadcastOrderUpdate(result.order, 'order:updated');
       if (result.inventoryDeductedNow) {
         hub.broadcastToStaff('inventory:updated', { orderId: result.order.id });

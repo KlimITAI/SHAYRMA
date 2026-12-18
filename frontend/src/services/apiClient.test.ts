@@ -44,10 +44,18 @@ describe('apiClient tunnel resilience', () => {
     vi.restoreAllMocks();
   });
 
-  it('persists normalized ?api override and clears it via ?api=reset', () => {
+  it('persists normalized ?api override, clears it via ?api=reset, and discards stale tunnel overrides on amvera.tech host', () => {
     expect(resolveApiBaseUrl()).toBe('https://demo-tunnel.loca.lt');
     globalThis.window.location.search = '';
     expect(resolveApiBaseUrl()).toBe('https://demo-tunnel.loca.lt');
+
+    // On production Amvera host without ?api=, a leftover .loca.lt sessionStorage value must auto-clear to avoid CORS errors
+    (globalThis.window.location as { hostname?: string; origin?: string }).hostname = 'shayrma-viktor1993.msk1.amvera.tech';
+    (globalThis.window.location as { hostname?: string; origin?: string }).origin = 'https://shayrma-viktor1993.msk1.amvera.tech';
+    expect(resolveApiBaseUrl()).toBe('');
+
+    (globalThis.window.location as { hostname?: string; origin?: string }).hostname = '';
+    (globalThis.window.location as { hostname?: string; origin?: string }).origin = '';
     globalThis.window.location.search = '?api=reset';
     expect(resolveApiBaseUrl()).toBe('');
   });
@@ -222,6 +230,42 @@ describe('apiClient tunnel resilience', () => {
       expect(c.status).toBe(404);
       expect(c.message).toMatch(/404/);
       expect(c.message).not.toMatch(/интернет/);
+    }
+
+    // 6. Non-JSON HTML returned with HTTP 200 (e.g. captive portal / proxy fallback) must reject cleanly with 502 instead of crashing React with {}
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response('<!doctype html><html><body>Tunnel Page</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    ) as typeof fetch;
+    try {
+      await apiClient.bootstrap();
+      throw new Error('should reject');
+    } catch (err) {
+      const c = classifyApiError(err);
+      expect(c.kind).toBe('server');
+      expect(c.status).toBe(502);
+      expect(c.message).toMatch(/не-JSON ответ/);
+    }
+
+    // 7. Cross-origin network error includes failing hostname for fast diagnostics
+    globalThis.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch')) as typeof fetch;
+    try {
+      await apiClient.createOrder({
+        phone: '89991112233',
+        fulfillment: 'pickup',
+        paymentMethod: 'cash',
+        requestedWaitMinutes: 15,
+        comment: '',
+        items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+      });
+      throw new Error('should reject');
+    } catch (err) {
+      const c = classifyApiError(err);
+      expect(c.kind).toBe('network');
+      expect(c.message).toContain('demo-tunnel.loca.lt');
+      expect(c.message).toMatch(/CORS-политика/i);
     }
   });
 });

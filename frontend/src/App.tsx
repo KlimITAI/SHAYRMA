@@ -616,6 +616,7 @@ function AppShell({
     const poll = () => {
       if (document.visibilityState === 'visible') {
         void refreshKitchenOrders({ alertUnseenOnline: true }).catch(() => undefined);
+        setOrdersRefreshKey((k) => k + 1);
       }
     };
     const timer = window.setInterval(poll, 8000);

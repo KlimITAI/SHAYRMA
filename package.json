@@ -10,7 +10,7 @@
     "build": "npm install --include=dev --prefix frontend && npm run build --prefix frontend && npm install --omit=dev --prefix server",
     "start": "npm start --prefix server",
     "test": "npm test --prefix bot && npm test --prefix server && npm test --prefix frontend",
-    "test:e2e": "node --test tests/e2e/fullQaSuite.mjs"
+    "test:e2e": "node --test tests/e2e/fullQaSuite.mjs tests/e2e/qaMatrix6Sessions.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"

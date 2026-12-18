@@ -38,6 +38,8 @@ jobs:
 
       - name: Build production bundle
         working-directory: frontend
+        env:
+          VITE_API_URL: https://shayrma-viktor1993.msk1.amvera.tech
         run: npm run build
 
       - name: Setup Pages
