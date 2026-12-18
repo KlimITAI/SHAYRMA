@@ -3,6 +3,7 @@ import logoPopoutImg from '../assets/logo-popout.png';
 import type { ShopSchedule, UserRole } from '../types/menu';
 import { haptic } from '../utils/haptics';
 import { getShopScheduleDisplay } from '../utils/menuLogic';
+import { FestiveGarland } from './FestiveGarland';
 
 export type ActiveAppView = 'storefront' | 'kitchen' | 'admin';
 
@@ -191,6 +192,8 @@ export function Header({
           )}
         </nav>
       ) : null}
+
+      <FestiveGarland />
     </header>
   );
 }

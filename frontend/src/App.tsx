@@ -7,6 +7,7 @@ import { InfoStrip } from './components/InfoStrip';
 import { MenuSection } from './components/MenuSection';
 import { OrderReadyPopup } from './components/OrderReadyPopup';
 import { OrderSuccessView } from './components/OrderSuccessView';
+import { SnowfallOverlay } from './components/SnowfallOverlay';
 import { StickyCartBar } from './components/StickyCartBar';
 
 const AboutSpotModal = lazy(() =>
@@ -914,6 +915,7 @@ function AppShell({
 
   return (
     <div className={outerShellClass}>
+      <SnowfallOverlay />
       <div className={frameClass}>
         <Header
           cartItemsCount={meta.totalItemsCount}

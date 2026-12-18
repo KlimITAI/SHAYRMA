@@ -1120,6 +1120,9 @@ describe('MAX + Telegram Resilience, Blocked SDK, Admin Safe-Area Nav, ID Isolat
       await maxGuestPage.getByRole('heading', { name: 'Меню' }).waitFor({ timeout: 2500 });
       const paintElapsed = Date.now() - navStart;
       assert.ok(paintElapsed < 1500, `Blocked-SDK MAX storefront must paint quickly (< 1500ms, got ${paintElapsed}ms)`);
+      await maxGuestPage.getByTestId('festive-garland').waitFor();
+      await maxGuestPage.getByTestId('snowfall-overlay').waitFor();
+      await assertNoHorizontalOverflow(maxGuestPage, 'Festive MAX Storefront');
       assert.deepEqual(maxGuestErrors, [], 'No pageerror when st.max.ru SDK is blocked');
       // MAX id:100 MUST be guest (isolated from TG id:100 admin!)
       assert.equal(await maxGuestPage.getByTestId('staff-role-nav').count(), 0);

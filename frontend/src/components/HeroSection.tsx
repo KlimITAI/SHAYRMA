@@ -9,7 +9,7 @@ interface HeroSectionProps {
 
 export function HeroSection({ onOrderClick }: HeroSectionProps) {
   return (
-    <section className="px-4 pt-2.5" aria-label="Главный баннер">
+    <section className="px-4 pt-3.5" aria-label="Главный баннер">
       <div className="relative overflow-hidden rounded-2xl bg-[#1C1A18]">
         <div className="relative h-[214px] w-full">
           <HeroLivingScene
