@@ -284,7 +284,7 @@ async function createQaEnvironment() {
     });
 
     const targetUrl = platform === 'max' ? `${baseUrl}/?platform=max` : `${baseUrl}/?platform=tg`;
-    await page.goto(targetUrl, { waitUntil: 'networkidle' });
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
     try {
       await page.getByRole('heading', { name: 'Меню' }).waitFor({ timeout: 10000 });
     } catch (err) {
