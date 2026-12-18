@@ -10,6 +10,7 @@ import { WebSocket } from 'ws';
 import { createServerApp } from '../src/app.mjs';
 import { parseAdminIds } from '../src/config/env.mjs';
 import { openSqlAdapter } from '../src/db/dialect.mjs';
+import { startBotWorkers } from '../src/services/botRunner.mjs';
 
 function buildSignedInitData(botToken, userObj) {
   const params = new URLSearchParams();
@@ -710,6 +711,107 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
     } finally {
       await srv.close();
       srv.cleanup();
+    }
+  });
+
+  it('auto-falls back Telegram bot from stalled webhook to long-polling without losing /start updates while keeping MAX webhook', async () => {
+    const publicUrl = 'https://shayrma-viktor1993.msk1.amvera.tech';
+    const webhookUrl = `${publicUrl}/api/webhooks/telegram/sec-tg`;
+    let infoChecks = 0;
+    let deletedWebhook = false;
+    let drainedUpdate = null;
+
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('api.telegram.org')) {
+        if (u.endsWith('/getMe')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: { id: 1, username: 'tg_test' } }) };
+        }
+        if (u.endsWith('/getWebhookInfo')) {
+          infoChecks += 1;
+          // 1st check: empty/healthy so setWebhook runs; 2nd check: stalled with Connection timed out
+          const stalled = infoChecks >= 2;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              result: stalled
+                ? { url: webhookUrl, pending_update_count: 1, last_error_message: 'Connection timed out' }
+                : { url: '', pending_update_count: 0 },
+            }),
+          };
+        }
+        if (u.endsWith('/deleteWebhook')) {
+          const body = JSON.parse(String(init.body || '{}'));
+          assert.equal(body.drop_pending_updates, false);
+          deletedWebhook = true;
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) };
+        }
+        if (u.endsWith('/getUpdates')) {
+          if (!drainedUpdate) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                ok: true,
+                result: [{ update_id: 42, message: { chat: { id: 999 }, from: { id: 999 }, text: '/start' } }],
+              }),
+            };
+          }
+          await new Promise((r) => setTimeout(r, 80));
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) };
+      }
+
+      if (u.endsWith('/me')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ user_id: 777, username: 'max_test' }) };
+      }
+      if (u.endsWith('/subscriptions')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ subscriptions: [{ url: `${publicUrl}/api/webhooks/max/sec-max` }] }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ success: true }) };
+    };
+
+    const workers = startBotWorkers({
+      config: {
+        botMode: 'webhook',
+        publicUrl,
+        miniAppUrl: publicUrl,
+        telegramBotToken: 'tg-tok',
+        maxBotToken: 'max-tok',
+        botWebhookSecret: 'sec-base',
+        telegramWebhookSecret: 'sec-tg',
+        maxWebhookSecret: 'sec-max',
+        maxApiBase: 'https://platform-api.max.ru',
+      },
+      botHandler: {
+        async handleTelegramUpdate(u) {
+          drainedUpdate = u;
+        },
+        async handleMaxUpdate() {},
+      },
+      fetchFn: fakeFetch,
+      webhookHealthIntervalMs: 30,
+    });
+
+    try {
+      for (let i = 0; i < 40 && !drainedUpdate; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const st = workers.getStatus();
+      assert.equal(deletedWebhook, true);
+      assert.equal(drainedUpdate?.message?.text, '/start');
+      assert.equal(st.telegram.mode, 'polling');
+      assert.equal(st.max.mode, 'webhook');
+      assert.equal(st.effectiveMode, 'polling+webhook');
+    } finally {
+      workers.stop();
     }
   });
 });

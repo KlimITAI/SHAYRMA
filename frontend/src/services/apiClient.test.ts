@@ -268,4 +268,33 @@ describe('apiClient tunnel resilience', () => {
       expect(c.message).toMatch(/CORS-политика/i);
     }
   });
+
+  it('ignores stale loca.lt or trycloudflare ?api= query override on .amvera.tech or VITE_API_URL hosts', () => {
+    vi.stubGlobal('window', {
+      location: {
+        origin: 'https://shayrma-viktor1993.msk1.amvera.tech',
+        hostname: 'shayrma-viktor1993.msk1.amvera.tech',
+        search: '?api=https://lyubo-shaurma-kuzbass.loca.lt',
+      },
+      sessionStorage: createMemoryStorage(),
+      localStorage: createMemoryStorage(),
+    });
+    expect(resolveApiBaseUrl()).toBe('');
+
+    vi.stubGlobal('window', {
+      location: {
+        origin: 'https://klimitai.github.io',
+        hostname: 'klimitai.github.io',
+        search: '?api=https://old-tunnel.trycloudflare.com',
+      },
+      sessionStorage: createMemoryStorage(),
+      localStorage: createMemoryStorage(),
+    });
+    vi.stubEnv('VITE_API_URL', 'https://shayrma-viktor1993.msk1.amvera.tech');
+    try {
+      expect(resolveApiBaseUrl()).toBe('https://shayrma-viktor1993.msk1.amvera.tech');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

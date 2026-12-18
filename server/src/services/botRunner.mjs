@@ -6,9 +6,35 @@ import { scrubSecrets } from '../config/secrets.mjs';
 /**
  * Starts Telegram and MAX bot webhook registration or long-polling loops cleanly inside the backend process.
  */
-export function startBotWorkers({ config, botHandler, maxBotContext = null, fetchFn = globalThis.fetch }) {
+export function startBotWorkers({
+  config,
+  botHandler,
+  maxBotContext = null,
+  fetchFn = globalThis.fetch,
+  webhookHealthIntervalMs = 15_000,
+}) {
   let stopped = false;
-  const effectiveMode = resolveEffectiveBotMode(config);
+  const activeTimers = new Set();
+  const sleepInterruptible = (ms) =>
+    new Promise((resolve) => {
+      if (stopped) {
+        resolve();
+        return;
+      }
+      const t = setTimeout(() => {
+        activeTimers.delete(t);
+        resolve();
+      }, ms);
+      if (typeof t.unref === 'function') t.unref();
+      activeTimers.add(t);
+    });
+
+  const telegramEffectiveMode = resolveEffectiveBotMode(config, config.telegramBotMode || config.botMode);
+  const maxEffectiveMode = resolveEffectiveBotMode(config, config.maxBotMode || config.botMode);
+  const effectiveMode =
+    telegramEffectiveMode === maxEffectiveMode
+      ? telegramEffectiveMode
+      : `${telegramEffectiveMode}+${maxEffectiveMode}`;
 
   const botStatus = {
     configuredMode: config.botMode,
@@ -16,7 +42,7 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
     telegram: {
       configured: Boolean(config.telegramBotToken),
       connected: false,
-      mode: config.telegramBotToken ? effectiveMode : 'disabled',
+      mode: config.telegramBotToken ? telegramEffectiveMode : 'disabled',
       username: '',
       lastOkAt: null,
       lastError: null,
@@ -24,17 +50,33 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
     max: {
       configured: Boolean(config.maxBotToken),
       connected: false,
-      mode: config.maxBotToken ? effectiveMode : 'disabled',
+      mode: config.maxBotToken ? maxEffectiveMode : 'disabled',
       username: '',
       lastOkAt: null,
       lastError: null,
     },
   };
 
-  if (config.botMode === 'webhook' && effectiveMode !== 'webhook') {
+  if (config.botMode === 'webhook' && telegramEffectiveMode !== 'webhook' && maxEffectiveMode !== 'webhook') {
     console.warn(
       `BOT_MODE=webhook requested, but valid HTTPS APP_URL/PUBLIC_URL is missing — falling back to "${effectiveMode}"`,
     );
+  }
+
+  function refreshAggregateEffectiveMode() {
+    const modes = [];
+    if (botStatus.telegram.configured) modes.push(botStatus.telegram.mode);
+    if (botStatus.max.configured) modes.push(botStatus.max.mode);
+    if (modes.length === 0) return;
+    botStatus.effectiveMode = modes.every((m) => m === modes[0]) ? modes[0] : modes.join('+');
+  }
+
+  function isUnhealthyWebhookInfo(info, expectedUrl = '') {
+    if (!info || typeof info !== 'object') return false;
+    if (expectedUrl && info.url && info.url !== expectedUrl) return false;
+    const pending = Number(info.pending_update_count || 0);
+    const errMsg = typeof info.last_error_message === 'string' ? info.last_error_message.trim() : '';
+    return pending > 0 && errMsg.length > 0;
   }
 
   async function tgCall(method, body) {
@@ -105,18 +147,47 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
         await tgCall('setMyCommands', buildCommandsPayload());
         await tgCall('setChatMenuButton', { menu_button: { type: 'default' } });
 
-        if (effectiveMode === 'webhook' && config.publicUrl) {
+        if (telegramEffectiveMode === 'webhook' && config.publicUrl) {
           const webhookUrl = `${config.publicUrl}/api/webhooks/telegram/${config.telegramWebhookSecret}`;
-          await tgCall('setWebhook', {
-            url: webhookUrl,
-            secret_token: config.telegramWebhookSecret,
-            allowed_updates: ['message', 'callback_query'],
-          });
-          botStatus.telegram.connected = true;
-          console.log(`Telegram bot webhook configured: @${me.username} -> ${config.publicUrl}/api/webhooks/telegram/[SECRET]`);
-          return;
+          const existingInfo = await tgCall('getWebhookInfo', {}).catch(() => null);
+          let fallbackToPolling = false;
+          if (isUnhealthyWebhookInfo(existingInfo, webhookUrl)) {
+            fallbackToPolling = true;
+            botStatus.telegram.lastError = `Webhook delivery failing (${existingInfo.last_error_message}), using polling`;
+            console.warn(
+              `Telegram webhook unhealthy on startup (${existingInfo.last_error_message}, pending=${existingInfo.pending_update_count}) — falling back to polling`,
+            );
+          } else {
+            await tgCall('setWebhook', {
+              url: webhookUrl,
+              secret_token: config.telegramWebhookSecret,
+              allowed_updates: ['message', 'callback_query'],
+            });
+            botStatus.telegram.mode = 'webhook';
+            refreshAggregateEffectiveMode();
+            botStatus.telegram.connected = true;
+            console.log(
+              `Telegram bot webhook configured: @${me.username} -> ${config.publicUrl}/api/webhooks/telegram/[SECRET]`,
+            );
+            while (!stopped) {
+              await sleepInterruptible(webhookHealthIntervalMs);
+              if (stopped) return;
+              const healthInfo = await tgCall('getWebhookInfo', {}).catch(() => null);
+              if (isUnhealthyWebhookInfo(healthInfo, webhookUrl)) {
+                fallbackToPolling = true;
+                botStatus.telegram.lastError = `Webhook delivery failing (${healthInfo.last_error_message}), switched to polling`;
+                console.warn(
+                  `Telegram webhook delivery stalled (${healthInfo.last_error_message}, pending=${healthInfo.pending_update_count}) — switching Telegram bot to long-polling`,
+                );
+                break;
+              }
+            }
+          }
+          if (!fallbackToPolling) return;
         }
 
+        botStatus.telegram.mode = 'polling';
+        refreshAggregateEffectiveMode();
         await tgCall('deleteWebhook', { drop_pending_updates: false });
         botStatus.telegram.connected = true;
         console.log(`Telegram bot polling active: @${me.username} -> ${config.miniAppUrl}`);
@@ -142,12 +213,12 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
               const cleanMsg = scrubSecrets(pollErr);
               if (/409|terminated by other getUpdates/i.test(cleanMsg)) {
                 botStatus.telegram.lastError = 'Ожидание завершения предыдущего процесса polling (409)';
-                await new Promise((r) => setTimeout(r, 3500));
+                await sleepInterruptible(3500);
                 continue;
               }
               botStatus.telegram.connected = false;
               console.error('Telegram poll error:', cleanMsg);
-              await new Promise((r) => setTimeout(r, 3000));
+              await sleepInterruptible(3000);
             }
           }
         }
@@ -156,7 +227,7 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
         botStatus.telegram.lastError = scrubSecrets(setupErr);
         if (!stopped) {
           console.error('Telegram setup retry in 3s:', botStatus.telegram.lastError);
-          await new Promise((r) => setTimeout(r, 3000));
+          await sleepInterruptible(3000);
         }
       }
     }
@@ -185,7 +256,7 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
           ? existingSubsRes.subscriptions
           : [];
 
-        if (effectiveMode === 'webhook' && config.publicUrl) {
+        if (maxEffectiveMode === 'webhook' && config.publicUrl) {
           const webhookUrl = `${config.publicUrl}/api/webhooks/max/${config.maxWebhookSecret}`;
           let hasExactSub = false;
           for (const sub of existingSubs) {
@@ -237,7 +308,7 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
             if (!stopped) {
               botStatus.max.connected = false;
               console.error('MAX poll error:', scrubSecrets(pollErr));
-              await new Promise((r) => setTimeout(r, 3000));
+              await sleepInterruptible(3000);
             }
           }
         }
@@ -246,14 +317,16 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
         botStatus.max.lastError = scrubSecrets(setupErr);
         if (!stopped) {
           console.error('MAX setup retry in 5s:', botStatus.max.lastError);
-          await new Promise((r) => setTimeout(r, 5000));
+          await sleepInterruptible(5000);
         }
       }
     }
   }
 
-  if (effectiveMode !== 'none') {
+  if (telegramEffectiveMode !== 'none') {
     void runTelegram();
+  }
+  if (maxEffectiveMode !== 'none') {
     void runMax();
   }
 
@@ -268,6 +341,10 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
     },
     stop() {
       stopped = true;
+      for (const timer of activeTimers) {
+        clearTimeout(timer);
+      }
+      activeTimers.clear();
     },
   };
 }

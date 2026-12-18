@@ -25,6 +25,19 @@ import type { PlatformAuthPayload } from '../utils/platformBridge';
 const TOKEN_STORAGE_KEY = 'lyubo_session_token';
 const API_OVERRIDE_KEY = 'lyubo_api_override';
 
+function isStaleTunnelOverride(url: string, hostname: string): boolean {
+  const envUrl = import.meta.env.VITE_API_URL as string | undefined;
+  return (hostname.endsWith('.amvera.tech') || Boolean(envUrl)) && /\.(loca\.lt|trycloudflare\.com)(:\d+)?$/i.test(url);
+}
+
+function clearStoredApiOverride(): void {
+  try {
+    window.sessionStorage.removeItem(API_OVERRIDE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function resolveApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const pageOrigin =
@@ -33,41 +46,34 @@ export function resolveApiBaseUrl(): string {
     const queryApi = new URLSearchParams(window.location.search).get('api');
 
     if (queryApi === 'reset' || queryApi === 'none') {
-      try {
-        window.sessionStorage.removeItem(API_OVERRIDE_KEY);
-      } catch {
-        // Ignore storage errors
-      }
+      clearStoredApiOverride();
     } else if (queryApi && /^https?:\/\//i.test(queryApi)) {
       const normalized = queryApi.replace(/\/+$/, '');
-      // Redundant ?api= pointing to own origin -> use clean same-origin relative /api calls
-      if (pageOrigin && normalized === pageOrigin) {
+      if (isStaleTunnelOverride(normalized, hostname)) {
+        clearStoredApiOverride();
+      } else if (pageOrigin && normalized === pageOrigin) {
+        // Redundant ?api= pointing to own origin -> use clean same-origin relative /api calls
+        clearStoredApiOverride();
+        return '';
+      } else {
         try {
-          window.sessionStorage.removeItem(API_OVERRIDE_KEY);
+          window.sessionStorage.setItem(API_OVERRIDE_KEY, normalized);
         } catch {
           // Ignore storage errors
         }
-        return '';
+        return normalized;
       }
-      try {
-        window.sessionStorage.setItem(API_OVERRIDE_KEY, normalized);
-      } catch {
-        // Ignore storage errors
-      }
-      return normalized;
     }
 
     try {
       const saved = window.sessionStorage.getItem(API_OVERRIDE_KEY);
       if (saved) {
         const cleanSaved = saved.replace(/\/+$/, '');
-        const envUrl = import.meta.env.VITE_API_URL as string | undefined;
         // Never allow stale dead localtunnel/trycloudflare overrides in sessionStorage to break production host or VITE_API_URL build
-        const isStaleTunnel = /\.(loca\.lt|trycloudflare\.com)(:\d+)?$/i.test(cleanSaved);
-        if ((hostname.endsWith('.amvera.tech') || Boolean(envUrl)) && isStaleTunnel) {
-          window.sessionStorage.removeItem(API_OVERRIDE_KEY);
+        if (isStaleTunnelOverride(cleanSaved, hostname)) {
+          clearStoredApiOverride();
         } else if (pageOrigin && cleanSaved === pageOrigin) {
-          window.sessionStorage.removeItem(API_OVERRIDE_KEY);
+          clearStoredApiOverride();
           return '';
         } else {
           return cleanSaved;

@@ -76,8 +76,8 @@ export function isSuperAdminId(adminIdsSet, platform, platformUserId, username =
 /**
  * Resolves the effective bot transport mode cleanly with automatic fallback when webhook prerequisites are absent.
  */
-export function resolveEffectiveBotMode(config) {
-  const requested = String(config?.botMode || 'polling').toLowerCase();
+export function resolveEffectiveBotMode(config, requestedMode = config?.botMode) {
+  const requested = String(requestedMode || 'polling').toLowerCase();
   if (requested === 'none') return 'none';
   if (requested === 'webhook') {
     const publicUrl = String(config?.publicUrl || '').trim();
@@ -150,6 +150,8 @@ export function readServerConfig(env = process.env) {
     telegramWebhookSecret: env.TELEGRAM_WEBHOOK_SECRET || webhookSecret,
     maxWebhookSecret: env.MAX_WEBHOOK_SECRET || webhookSecret,
     botMode: (env.BOT_MODE || defaultBotMode).toLowerCase(),
+    telegramBotMode: env.TELEGRAM_BOT_MODE ? env.TELEGRAM_BOT_MODE.toLowerCase() : '',
+    maxBotMode: env.MAX_BOT_MODE ? env.MAX_BOT_MODE.toLowerCase() : '',
     allowedOrigins: String(env.ALLOWED_ORIGINS || '')
       .split(',')
       .map((s) => s.trim())

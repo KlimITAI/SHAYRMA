@@ -129,12 +129,19 @@ export function createBotUpdateHandler({
   async function sendTelegram(method, body) {
     if (!config.telegramBotToken) return;
     try {
-      await fetchFn(`https://api.telegram.org/bot${config.telegramBotToken}/${method}`, {
+      const res = await fetchFn(`https://api.telegram.org/bot${config.telegramBotToken}/${method}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(4500),
       });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.ok === false) {
+        console.error(
+          `Telegram webhook call ${method} rejected (${res.status}):`,
+          scrubSecrets(data?.description || `HTTP ${res.status}`),
+        );
+      }
     } catch (err) {
       console.error(`Telegram webhook call ${method} failed:`, scrubSecrets(err));
     }
