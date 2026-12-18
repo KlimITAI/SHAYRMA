@@ -50,6 +50,34 @@ describe('Telegram & MAX initData verification and HMAC session tokens', () => {
     assert.throws(() => verifyMaxInitData(stale, token), /expired/i);
   });
 
+  it('handles wrapped WebAppData=, double URL-encoding, literal + in names, and millisecond auth_date in MAX initData', () => {
+    const token = 'MAX_SECRET_TOKEN_EDGE';
+    const userObj = { id: 63516058, name: 'Виктор + Ко', username: 'viktor_max' };
+    const authDateMs = Date.now();
+    const params = new URLSearchParams();
+    params.set('auth_date', String(authDateMs));
+    params.set('ip', '127.0.0.1');
+    params.set('query_id', 'q+123');
+    params.set('user', JSON.stringify(userObj));
+    const sorted = [...params.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n');
+    const secretKey = crypto.createHmac('sha256', 'WebAppData').update(token).digest();
+    const hash = crypto.createHmac('sha256', secretKey).update(sorted).digest('hex');
+
+    // Construct raw RFC3986 string preserving '+' literally in query_id / user name
+    const rfc3986Raw = [...params.entries(), ['hash', hash]]
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+      .join('&');
+    const wrappedDouble = `WebAppData=${encodeURIComponent(rfc3986Raw)}&WebAppPlatform=android`;
+
+    const parsed = verifyMaxInitData(wrappedDouble, token);
+    assert.equal(parsed.platformUserId, '63516058');
+    assert.equal(parsed.firstName, 'Виктор + Ко');
+    assert.equal(parsed.username, 'viktor_max');
+  });
+
   it('signs and verifies server session tokens and rejects tampered payloads', () => {
     const secret = 'super-secret-key';
     const token = signSessionToken({ userId: 7, platform: 'telegram', platformUserId: '99' }, secret);

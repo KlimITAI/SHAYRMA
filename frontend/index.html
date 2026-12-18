@@ -35,22 +35,60 @@
         var search = window.location.search || '';
         var hash = window.location.hash || '';
         var ref = document.referrer || '';
+        var storedMaxData = '';
+        var storedMaxPlatform = '';
+        var navHash = '';
+        try {
+          storedMaxData = window.sessionStorage.getItem('WebAppData') || '';
+          storedMaxPlatform = window.sessionStorage.getItem('WebAppPlatform') || '';
+        } catch (_) {}
+        try {
+          var navEntry = window.performance && window.performance.getEntriesByType && window.performance.getEntriesByType('navigation')[0];
+          if (navEntry && navEntry.name) {
+            navHash = new URL(navEntry.name).hash || '';
+          }
+        } catch (_) {}
+        var combined = hash + navHash + search;
         var isMax =
-          /[?&#](?:WebAppData|WebAppPlatform|platform=max)/i.test(hash + search) ||
+          /[?&#](?:WebAppData|WebAppPlatform|platform=max)/i.test(combined) ||
+          Boolean(storedMaxData || storedMaxPlatform) ||
           Boolean(window.WebViewHandler) ||
           /^https:\/\/[^/]*\.(?:max|oneme)\.ru\//i.test(ref);
+        var isTelegram =
+          /[?&#](?:tgWebAppData|tgWebAppPlatform|platform=(?:tg|telegram))/i.test(combined) ||
+          Boolean(window.TelegramWebviewProxy) ||
+          /^https:\/\/[^/]*\.(?:telegram\.org|t\.me)\//i.test(ref);
+
+        if (!isMax && !isTelegram) {
+          return;
+        }
+
         var script = document.createElement('script');
+        script.async = true;
+        script.dataset.lyuboSdkState = 'loading';
         if (isMax) {
           script.src = 'https://st.max.ru/js/max-web-app.js';
-          script.async = true;
           script.onload = function () {
+            script.dataset.lyuboSdkState = 'loaded';
             if (window.WebApp && typeof window.WebApp.ready === 'function') {
               window.WebApp.ready();
             }
+            window.dispatchEvent(new CustomEvent('lyubo:sdk-settled', { detail: { platform: 'max', ok: true } }));
+          };
+          script.onerror = function () {
+            script.dataset.lyuboSdkState = 'error';
+            window.dispatchEvent(new CustomEvent('lyubo:sdk-settled', { detail: { platform: 'max', ok: false } }));
           };
         } else {
           script.src = 'https://telegram.org/js/telegram-web-app.js';
-          script.async = true;
+          script.onload = function () {
+            script.dataset.lyuboSdkState = 'loaded';
+            window.dispatchEvent(new CustomEvent('lyubo:sdk-settled', { detail: { platform: 'telegram', ok: true } }));
+          };
+          script.onerror = function () {
+            script.dataset.lyuboSdkState = 'error';
+            window.dispatchEvent(new CustomEvent('lyubo:sdk-settled', { detail: { platform: 'telegram', ok: false } }));
+          };
         }
         document.head.appendChild(script);
       })();
@@ -60,6 +98,8 @@
     <link
       href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Montserrat:wght@700;800;900&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
   </head>
   <body class="bg-[#0B0A09] text-[#F7F2EA] antialiased selection:bg-[#C8232C] selection:text-white">

@@ -113,7 +113,10 @@ export function AdminView({
       </div>
 
       {activeTab === 'orders' ? (
-        <AdminOrdersTab refreshKey={refreshKey + ordersRefreshKey} />
+        <AdminOrdersTab
+          refreshKey={refreshKey + ordersRefreshKey}
+          serverNow={settings?.serverNow}
+        />
       ) : null}
       {activeTab === 'inventory' ? (
         <AdminInventoryTab

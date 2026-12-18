@@ -40,10 +40,11 @@ export function Header({
 
   return (
     <header
+      style={{ paddingTop: 'max(0.5rem, var(--app-safe-top, env(safe-area-inset-top, 0px)))' }}
       className={
         activeView === 'storefront'
-          ? 'sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110]/94 px-3 py-2 backdrop-blur-md sm:rounded-t-[32px] sm:px-4'
-          : 'sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110] px-3 py-2 sm:rounded-t-[32px] sm:px-4'
+          ? 'sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110]/96 px-3 pb-2 sm:rounded-t-[32px] sm:px-4'
+          : 'sticky top-0 z-30 border-b border-white/[0.05] bg-[#121110] px-3 pb-2 sm:rounded-t-[32px] sm:px-4'
       }
     >
       <div className="flex items-center justify-between gap-2">
@@ -131,6 +132,7 @@ export function Header({
 
       {canSeeKitchen ? (
         <nav
+          data-testid="staff-role-nav"
           aria-label="Переключение рабочего режима"
           className="mt-2 grid grid-cols-3 gap-1.5 rounded-2xl bg-[#1A1816] p-1"
         >

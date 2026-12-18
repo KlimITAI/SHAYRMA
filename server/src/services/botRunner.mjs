@@ -130,8 +130,12 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
               allowed_updates: ['message', 'callback_query'],
             });
             for (const update of updates) {
-              offset = update.update_id + 1;
-              await botHandler.handleTelegramUpdate(update);
+              offset = Math.max(offset, Number(update.update_id || 0) + 1);
+            }
+            if (updates.length > 0) {
+              await Promise.allSettled(
+                updates.map((update) => botHandler.handleTelegramUpdate(update)),
+              );
             }
           } catch (pollErr) {
             if (!stopped) {
@@ -223,8 +227,11 @@ export function startBotWorkers({ config, botHandler, maxBotContext = null, fetc
             if (res?.marker !== undefined && res?.marker !== null) {
               marker = res.marker;
             }
-            for (const update of res?.updates || []) {
-              await botHandler.handleMaxUpdate(update, maxTarget);
+            const batch = Array.isArray(res?.updates) ? res.updates : [];
+            if (batch.length > 0) {
+              await Promise.allSettled(
+                batch.map((update) => botHandler.handleMaxUpdate(update, maxTarget)),
+              );
             }
           } catch (pollErr) {
             if (!stopped) {

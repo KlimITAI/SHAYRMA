@@ -110,12 +110,19 @@ export function createPublicRoutes({
   });
 
   router.get('/bootstrap', async (req, res) => {
-    const catalog = await db.getBootstrapCatalog();
+    const [catalog, versionInfo] = await Promise.all([
+      db.getBootstrapCatalog(),
+      versionResolver?.getActiveVersionInfo
+        ? versionResolver.getActiveVersionInfo().catch(() => null)
+        : Promise.resolve(null),
+    ]);
     const schedule = getShopScheduleState(nowFn(), config.shop);
     res.json({
       ...catalog,
       schedule,
       me: req.authUser || null,
+      version: versionInfo?.version || `v.1.0.${fallbackTs}`,
+      buildTimestamp: versionInfo?.buildTimestamp || fallbackTs,
     });
   });
 
@@ -143,15 +150,17 @@ export function createPublicRoutes({
       try {
         identity = verifyTelegramInitData(initData, config.telegramBotToken);
       } catch (err) {
-        console.warn(`Auth session failed: platform=telegram reason=${err.message}`);
-        return res.status(401).json({ error: err.message });
+        const msg = err instanceof Error ? err.message : 'Telegram auth error';
+        console.warn(`Auth session failed: platform=telegram reason=${scrubSecrets(msg)}`);
+        return res.status(401).json({ error: `Ошибка авторизации Telegram: ${msg}` });
       }
     } else if (normPlatform === 'max') {
       try {
         identity = verifyMaxInitData(initData, config.maxBotToken);
       } catch (err) {
-        console.warn(`Auth session failed: platform=max reason=${err.message}`);
-        return res.status(401).json({ error: err.message });
+        const msg = err instanceof Error ? err.message : 'MAX auth error';
+        console.warn(`Auth session failed: platform=max reason=${scrubSecrets(msg)}`);
+        return res.status(401).json({ error: `Ошибка авторизации MAX: ${msg}` });
       }
     } else {
       const safeId = String(webUserId || crypto.randomUUID()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);

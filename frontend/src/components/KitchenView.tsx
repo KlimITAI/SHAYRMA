@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -7,6 +7,7 @@ import {
   Boxes,
   Check,
   Clock,
+  Loader2,
   Phone,
   Plus,
   Smartphone,
@@ -45,6 +46,8 @@ import { WindowOrderModal } from './WindowOrderModal';
 interface KitchenViewProps {
   role: UserRole;
   refreshKey?: number;
+  stockRefreshKey?: number;
+  recipesRefreshKey?: number;
   orders: BackendOrder[];
   waitMinutes: ReadyTimeMinutes;
   settings?: ShopSettings | null;
@@ -103,12 +106,15 @@ function formatArrivalClock(createdAtIso: string): string {
   }
 }
 
+type OrderActionType = 'accept' | 'delay' | 'ready' | 'issue' | 'cancel';
+
 interface KitchenOrderCardProps {
   order: BackendOrder;
   nowMs: number;
   largeOrderThresholdRub: number;
   isOverdue: boolean;
   busy: boolean;
+  pendingAction?: OrderActionType | null;
   isConfirmingCancel: boolean;
   cancelReasonDraft: string;
   onCancelReasonChange: (value: string) => void;
@@ -128,6 +134,7 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
   largeOrderThresholdRub,
   isOverdue,
   busy,
+  pendingAction = null,
   isConfirmingCancel,
   cancelReasonDraft,
   onCancelReasonChange,
@@ -302,29 +309,54 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
             type="button"
             disabled={busy}
             onClick={() => onAccept(order.id)}
-            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center rounded-xl bg-sky-600 px-4 text-[14px] font-extrabold text-white transition-colors hover:bg-sky-500 disabled:opacity-50"
+            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 text-[14px] font-extrabold text-white transition-colors hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Принять в работу
+            {pendingAction === 'accept' ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <span>Принимаем…</span>
+              </>
+            ) : (
+              'Принять в работу'
+            )}
           </button>
         ) : order.status === 'preparing' ? (
           <button
             type="button"
             disabled={busy}
             onClick={() => onReady(order.id)}
-            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-[14px] font-extrabold text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-[14px] font-extrabold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <Check className="h-4 w-4" aria-hidden="true" />
-            <span>Заказ готов</span>
+            {pendingAction === 'ready' ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <span>Отмечаем готовность…</span>
+              </>
+            ) : (
+              <>
+                <Check className="h-4 w-4" aria-hidden="true" />
+                <span>Заказ готов</span>
+              </>
+            )}
           </button>
         ) : (
           <button
             type="button"
             disabled={busy}
             onClick={() => onIssue(order.id)}
-            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#E5A93C] px-4 text-[14px] font-black text-[#121110] transition-colors hover:bg-[#f0b74d] disabled:opacity-50"
+            className="flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#E5A93C] px-4 text-[14px] font-black text-[#121110] transition-colors hover:bg-[#f0b74d] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <Check className="h-4 w-4" aria-hidden="true" />
-            <span>Выдан</span>
+            {pendingAction === 'issue' ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <span>Выдаём…</span>
+              </>
+            ) : (
+              <>
+                <Check className="h-4 w-4" aria-hidden="true" />
+                <span>Выдан</span>
+              </>
+            )}
           </button>
         )}
 
@@ -334,10 +366,19 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
               type="button"
               disabled={busy}
               onClick={() => onReady(order.id)}
-              className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-emerald-600/20 px-3 text-[12.5px] font-bold text-emerald-300 hover:bg-emerald-600/30 disabled:opacity-50"
+              className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-emerald-600/20 px-3 text-[12.5px] font-bold text-emerald-300 hover:bg-emerald-600/30 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Сразу готов</span>
+              {pendingAction === 'ready' ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>Готов…</span>
+                </>
+              ) : (
+                <>
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Сразу готов</span>
+                </>
+              )}
             </button>
           ) : null}
 
@@ -346,9 +387,16 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
               type="button"
               disabled={busy}
               onClick={() => onDelay(order.id)}
-              className="min-h-[40px] flex-1 cursor-pointer rounded-xl bg-[#262320] px-3 text-[12.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:opacity-50"
+              className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-[#262320] px-3 text-[12.5px] font-bold text-[#E5A93C] hover:bg-[#322E2A] disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Очередь +15 мин
+              {pendingAction === 'delay' ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>+15 мин…</span>
+                </>
+              ) : (
+                'Очередь +15 мин'
+              )}
             </button>
           ) : null}
 
@@ -446,6 +494,8 @@ const KitchenOrderCard = memo(function KitchenOrderCard({
 export function KitchenView({
   role,
   refreshKey = 0,
+  stockRefreshKey,
+  recipesRefreshKey,
   orders,
   waitMinutes,
   settings = null,
@@ -481,26 +531,61 @@ export function KitchenView({
   const [recipesData, setRecipesData] = useState<KitchenRecipesResponse | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
   const [cancelReasonDraft, setCancelReasonDraft] = useState('');
-  const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
+  const [pendingActions, setPendingActions] = useState<Record<number, OrderActionType>>({});
+  const [isUpdatingWaitTime, setIsUpdatingWaitTime] = useState(false);
   const [testingSound, setTestingSound] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const inFlightOrderIdsRef = useRef<Set<number>>(new Set());
+  const inFlightWaitRef = useRef(false);
+  const stockFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const recipesFetchInFlightRef = useRef<Promise<void> | null>(null);
 
-  const loadKitchenContext = useCallback(async () => {
-    try {
-      const [stock, recipes] = await Promise.all([
-        apiClient.getKitchenStock(),
-        apiClient.getKitchenRecipes(),
-      ]);
-      setStockSummary(stock);
-      setRecipesData(recipes);
-    } catch {
-      // Non-fatal: order controls remain usable if offline briefly
-    }
+  const loadKitchenStock = useCallback(async () => {
+    if (stockFetchInFlightRef.current) return stockFetchInFlightRef.current;
+    const req = (async () => {
+      try {
+        const stock = await apiClient.getKitchenStock();
+        setStockSummary(stock);
+      } catch {
+        // Non-fatal: order controls remain usable if offline briefly
+      } finally {
+        stockFetchInFlightRef.current = null;
+      }
+    })();
+    stockFetchInFlightRef.current = req;
+    return req;
   }, []);
 
+  const loadKitchenRecipes = useCallback(async () => {
+    if (recipesFetchInFlightRef.current) return recipesFetchInFlightRef.current;
+    const req = (async () => {
+      try {
+        const recipes = await apiClient.getKitchenRecipes();
+        setRecipesData(recipes);
+      } catch {
+        // Non-fatal
+      } finally {
+        recipesFetchInFlightRef.current = null;
+      }
+    })();
+    recipesFetchInFlightRef.current = req;
+    return req;
+  }, []);
+
+  const loadKitchenContext = useCallback(async () => {
+    await Promise.all([loadKitchenStock(), loadKitchenRecipes()]);
+  }, [loadKitchenRecipes, loadKitchenStock]);
+
+  const effectiveStockKey = stockRefreshKey ?? refreshKey;
+  const effectiveRecipesKey = recipesRefreshKey ?? refreshKey;
+
   useEffect(() => {
-    void loadKitchenContext();
-  }, [loadKitchenContext, refreshKey]);
+    void loadKitchenStock();
+  }, [loadKitchenStock, effectiveStockKey]);
+
+  useEffect(() => {
+    void loadKitchenRecipes();
+  }, [loadKitchenRecipes, effectiveRecipesKey]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -551,48 +636,64 @@ export function KitchenView({
     }
   }, [onTestAudio]);
 
-  const runOrderAction = useCallback(async (orderId: number, actionFn: () => Promise<void>) => {
-    setBusyOrderId((prev) => (prev === orderId ? prev : orderId));
-    setActionError(null);
-    try {
-      await actionFn();
-    } catch (error) {
-      haptic.error();
-      setActionError(
-        error instanceof Error ? error.message : 'Не удалось выполнить действие, проверьте связь с сервером',
-      );
-    } finally {
-      setBusyOrderId(null);
-      setConfirmCancelId(null);
-      setCancelReasonDraft('');
-    }
-  }, []);
+  const runOrderAction = useCallback(
+    async (orderId: number, actionType: OrderActionType, actionFn: () => Promise<void>) => {
+      if (inFlightOrderIdsRef.current.has(orderId)) {
+        return;
+      }
+      inFlightOrderIdsRef.current.add(orderId);
+      setPendingActions((prev) => ({ ...prev, [orderId]: actionType }));
+      setActionError(null);
+      try {
+        await actionFn();
+      } catch (error) {
+        haptic.error();
+        setActionError(
+          error instanceof Error ? error.message : 'Не удалось выполнить действие, проверьте связь с сервером',
+        );
+      } finally {
+        inFlightOrderIdsRef.current.delete(orderId);
+        setPendingActions((prev) => {
+          const next = { ...prev };
+          delete next[orderId];
+          return next;
+        });
+        setConfirmCancelId(null);
+        setCancelReasonDraft('');
+      }
+    },
+    [],
+  );
 
   const handleAccept = useCallback(
     (id: number) => {
+      if (inFlightOrderIdsRef.current.has(id)) return;
       haptic.tapMedium();
-      void runOrderAction(id, () => onAcceptOrder(id));
+      void runOrderAction(id, 'accept', () => onAcceptOrder(id));
     },
     [onAcceptOrder, runOrderAction],
   );
   const handleDelay = useCallback(
     (id: number) => {
+      if (inFlightOrderIdsRef.current.has(id)) return;
       haptic.select();
-      void runOrderAction(id, () => onDelayOrder(id));
+      void runOrderAction(id, 'delay', () => onDelayOrder(id));
     },
     [onDelayOrder, runOrderAction],
   );
   const handleReady = useCallback(
     (id: number) => {
+      if (inFlightOrderIdsRef.current.has(id)) return;
       haptic.success();
-      void runOrderAction(id, () => onReadyOrder(id));
+      void runOrderAction(id, 'ready', () => onReadyOrder(id));
     },
     [onReadyOrder, runOrderAction],
   );
   const handleIssue = useCallback(
     (id: number) => {
+      if (inFlightOrderIdsRef.current.has(id)) return;
       haptic.tapMedium();
-      void runOrderAction(id, () => onIssueOrder(id));
+      void runOrderAction(id, 'issue', () => onIssueOrder(id));
     },
     [onIssueOrder, runOrderAction],
   );
@@ -608,8 +709,9 @@ export function KitchenView({
   }, []);
   const handleConfirmCancel = useCallback(
     (id: number, stockAction?: 'return' | 'writeoff', cancelReason?: string) => {
+      if (inFlightOrderIdsRef.current.has(id)) return;
       haptic.warning();
-      void runOrderAction(id, () => onCancelOrder(id, stockAction, cancelReason));
+      void runOrderAction(id, 'cancel', () => onCancelOrder(id, stockAction, cancelReason));
     },
     [onCancelOrder, runOrderAction],
   );
@@ -796,7 +898,11 @@ export function KitchenView({
                   <button
                     key={minutes}
                     type="button"
+                    disabled={isUpdatingWaitTime}
                     onClick={async () => {
+                      if (inFlightWaitRef.current) return;
+                      inFlightWaitRef.current = true;
+                      setIsUpdatingWaitTime(true);
                       haptic.select();
                       setActionError(null);
                       try {
@@ -807,12 +913,15 @@ export function KitchenView({
                         setActionError(
                           error instanceof Error ? error.message : 'Не удалось обновить время ожидания',
                         );
+                      } finally {
+                        inFlightWaitRef.current = false;
+                        setIsUpdatingWaitTime(false);
                       }
                     }}
                     className={
                       active
-                        ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[12.5px] font-extrabold text-[#121110] tabular-nums'
-                        : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-[#B9B0A4] tabular-nums hover:bg-[#24211E]'
+                        ? 'min-h-[38px] cursor-pointer rounded-xl bg-[#E5A93C] px-3 text-[12.5px] font-extrabold text-[#121110] tabular-nums disabled:opacity-70'
+                        : 'min-h-[38px] cursor-pointer rounded-xl bg-[#141210] px-3 text-[12.5px] font-semibold text-[#B9B0A4] tabular-nums hover:bg-[#24211E] disabled:opacity-60'
                     }
                   >
                     {minutes} мин
@@ -879,7 +988,8 @@ export function KitchenView({
                 nowMs={nowMs}
                 largeOrderThresholdRub={settings?.largeOrderThresholdRub ?? 3000}
                 isOverdue={isOverdue}
-                busy={busyOrderId === order.id}
+                busy={Boolean(pendingActions[order.id])}
+                pendingAction={pendingActions[order.id] || null}
                 isConfirmingCancel={confirmCancelId === order.id}
                 cancelReasonDraft={confirmCancelId === order.id ? cancelReasonDraft : ''}
                 onCancelReasonChange={setCancelReasonDraft}

@@ -33,7 +33,7 @@ function setNoCacheHeaders(res) {
 
 function buildCorsOptions(config) {
   const allowedOrigins = new Set();
-  for (const candidate of [config.publicUrl, config.miniAppUrl]) {
+  for (const candidate of [config.publicUrl, config.miniAppUrl, ...(config.allowedOrigins || [])]) {
     if (!candidate) continue;
     try {
       allowedOrigins.add(new URL(candidate).origin);
@@ -48,21 +48,34 @@ function buildCorsOptions(config) {
   ];
   for (const o of extraDefaults) allowedOrigins.add(o);
 
+  const allowedOriginPattern =
+    /^https:\/\/[^/]+\.(telegram\.org|t\.me|max\.ru|oneme\.ru|amvera\.tech|github\.io|loca\.lt|trycloudflare\.com)$/i;
+
   return {
     origin(origin, callback) {
-      if (!origin || config.devMode || allowedOrigins.size === 0) {
+      if (!origin || config.devMode) {
         return callback(null, true);
       }
       if (
         allowedOrigins.has(origin) ||
-        /^https:\/\/[^/]+\.(telegram\.org|t\.me|max\.ru|oneme\.ru|amvera\.tech|github\.io)$/i.test(origin) ||
-        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+        allowedOriginPattern.test(origin) ||
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
       ) {
         return callback(null, true);
       }
-      return callback(null, true);
+      console.warn(`[cors] Blocked unexpected origin: ${origin}`);
+      return callback(null, false);
     },
+    methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Idempotency-Key',
+      'bypass-tunnel-reminder',
+    ],
     credentials: true,
+    maxAge: 86400,
+    optionsSuccessStatus: 204,
   };
 }
 
@@ -234,12 +247,15 @@ export async function createServerApp({
     );
     const indexHtmlPath = path.join(frontendDistDir, 'index.html');
     app.use((req, res, next) => {
-      if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api') || req.path.startsWith('/ws')) {
         return next();
       }
       setNoCacheHeaders(res);
       res.removeHeader('ETag');
       res.type('html');
+      if (req.method === 'HEAD') {
+        return res.status(200).end();
+      }
       return res.end(fs.readFileSync(indexHtmlPath));
     });
   }

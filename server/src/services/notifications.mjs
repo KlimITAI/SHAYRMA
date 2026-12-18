@@ -165,14 +165,59 @@ export function createNotificationService({
   config,
   fetchFn = globalThis.fetch,
   logger = console,
+  requestTimeoutMs = 4000,
 }) {
   const secrets = extractConfiguredSecrets(config);
   const blockedRecipients = new Map();
-  const queue = [];
-  let activeWorkers = 0;
-  const maxConcurrency = 4;
-  let drainWaiters = [];
   let shuttingDown = false;
+
+  function createPlatformQueue(maxConcurrency = 4) {
+    const q = [];
+    let active = 0;
+    let waiters = [];
+
+    function flush() {
+      if (q.length === 0 && active === 0) {
+        const w = waiters;
+        waiters = [];
+        for (const resolve of w) resolve();
+      }
+    }
+
+    function pump() {
+      while (active < maxConcurrency && q.length > 0) {
+        const job = q.shift();
+        active += 1;
+        Promise.resolve()
+          .then(job.fn)
+          .then(job.resolve, job.reject)
+          .finally(() => {
+            active -= 1;
+            pump();
+            flush();
+          });
+      }
+    }
+
+    return {
+      enqueue(fn) {
+        return new Promise((resolve, reject) => {
+          q.push({ fn, resolve, reject });
+          pump();
+        });
+      },
+      depth() {
+        return q.length + active;
+      },
+      drainPromise() {
+        if (q.length === 0 && active === 0) return Promise.resolve();
+        return new Promise((resolve) => waiters.push(resolve));
+      },
+    };
+  }
+
+  const tgQueue = createPlatformQueue(4);
+  const maxQueue = createPlatformQueue(4);
 
   const statusMetrics = {
     telegramLastOkAt: null,
@@ -198,34 +243,15 @@ export function createNotificationService({
     logger.warn(`[notify] Recipient unreachable (${key}), muting retries for 15m: ${scrubSecrets(reason, secrets)}`);
   }
 
-  function flushDrainWaiters() {
-    if (queue.length === 0 && activeWorkers === 0) {
-      const waiters = drainWaiters;
-      drainWaiters = [];
-      for (const resolve of waiters) resolve();
-    }
+  function enqueueForPlatform(platform, fn) {
+    if (platform === 'max') return maxQueue.enqueue(fn);
+    return tgQueue.enqueue(fn);
   }
 
-  function pumpQueue() {
-    while (activeWorkers < maxConcurrency && queue.length > 0) {
-      const job = queue.shift();
-      activeWorkers += 1;
-      Promise.resolve()
-        .then(job.fn)
-        .then(job.resolve, job.reject)
-        .finally(() => {
-          activeWorkers -= 1;
-          pumpQueue();
-          flushDrainWaiters();
-        });
-    }
-  }
-
-  function enqueue(fn) {
-    return new Promise((resolve, reject) => {
-      queue.push({ fn, resolve, reject });
-      pumpQueue();
-    });
+  function isTimeoutLikeError(error) {
+    const name = String(error?.name || '');
+    const msg = String(error?.message || '');
+    return name === 'TimeoutError' || name === 'AbortError' || /aborted|timeout/i.test(msg);
   }
 
   async function callTelegram(method, body, targetIdHint = '') {
@@ -245,7 +271,7 @@ export function createNotificationService({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(cleanBody),
-            signal: AbortSignal.timeout(4000),
+            signal: AbortSignal.timeout(requestTimeoutMs),
           },
         );
         const data = await res.json().catch(() => ({}));
@@ -270,7 +296,7 @@ export function createNotificationService({
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ ...cleanBody, parse_mode: undefined }),
-              signal: AbortSignal.timeout(4000),
+              signal: AbortSignal.timeout(requestTimeoutMs),
             },
           );
           const retryData = await retryRes.json().catch(() => ({}));
@@ -283,7 +309,7 @@ export function createNotificationService({
             await sleep(waitMs);
             continue;
           }
-          statusMetrics.telegramLastError = `429 Rate limit`;
+          statusMetrics.telegramLastError = '429 Rate limit';
           return null;
         }
         if (statusCode >= 500 && !shuttingDown && attempt < 2) {
@@ -296,7 +322,8 @@ export function createNotificationService({
       } catch (error) {
         const msg = scrubSecrets(error, secrets);
         statusMetrics.telegramLastError = msg;
-        if (!shuttingDown && attempt < 2) {
+        const maxRetriesOnError = isTimeoutLikeError(error) ? 1 : 2;
+        if (!shuttingDown && attempt < maxRetriesOnError) {
           await sleep(250 * 2 ** attempt);
           continue;
         }
@@ -326,7 +353,7 @@ export function createNotificationService({
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(cleanBody),
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(requestTimeoutMs),
         });
         const text = await res.text();
         let parsed = null;
@@ -368,7 +395,8 @@ export function createNotificationService({
       } catch (error) {
         const msg = scrubSecrets(error, secrets);
         statusMetrics.maxLastError = msg;
-        if (!shuttingDown && attempt < 2) {
+        const maxRetriesOnError = isTimeoutLikeError(error) ? 1 : 2;
+        if (!shuttingDown && attempt < maxRetriesOnError) {
           await sleep(250 * 2 ** attempt);
           continue;
         }
@@ -408,93 +436,126 @@ export function createNotificationService({
     },
 
     async notifyNewOrderToStaff(order) {
-      return enqueue(async () => {
-        const staff = await db.listStaffRecipients();
-        if (staff.length === 0) return [];
+      const staff = await db.listStaffRecipients();
+      if (staff.length === 0) return [];
 
-        const tgText = formatStaffOrderMessage(order, 'html');
-        const maxText = formatStaffOrderMessage(order, 'plain');
+      const tgText = formatStaffOrderMessage(order, 'html');
+      const maxText = formatStaffOrderMessage(order, 'plain');
+      const tgStaff = staff.filter((m) => m.platform === 'telegram' && config.telegramBotToken);
+      const maxStaff = staff.filter((m) => m.platform === 'max' && config.maxBotToken);
 
-        const deliveries = await Promise.all(
-          staff.map(async (member) => {
-            const uid = String(member.platformUserId);
-            if (member.platform === 'telegram' && config.telegramBotToken) {
-              const result = await callTelegram(
-                'sendMessage',
-                {
-                  chat_id: uid,
-                  text: tgText,
-                  parse_mode: 'HTML',
-                  reply_markup: buildTelegramStaffKeyboard(order),
-                },
-                uid,
+      const tgPromise =
+        tgStaff.length > 0
+          ? tgQueue.enqueue(async () => {
+              const results = await Promise.all(
+                tgStaff.map(async (member) => {
+                  const uid = String(member.platformUserId);
+                  const result = await callTelegram(
+                    'sendMessage',
+                    {
+                      chat_id: uid,
+                      text: tgText,
+                      parse_mode: 'HTML',
+                      reply_markup: buildTelegramStaffKeyboard(order),
+                    },
+                    uid,
+                  );
+                  return result?.message_id
+                    ? { platform: 'telegram', recipientId: uid, messageId: result.message_id }
+                    : null;
+                }),
               );
-              if (result?.message_id) {
-                return { platform: 'telegram', recipientId: uid, messageId: result.message_id };
-              }
-            } else if (member.platform === 'max' && config.maxBotToken) {
-              const result = await callMax(
-                'POST',
-                `/messages?user_id=${encodeURIComponent(uid)}`,
-                {
-                  text: maxText,
-                  attachments: buildMaxStaffAttachments(order),
-                },
-                uid,
-              );
-              const mid = result?.message?.body?.mid || null;
-              if (mid) {
-                return { platform: 'max', recipientId: uid, messageId: mid };
-              }
-            }
-            return null;
-          }),
-        );
+              return results.filter(Boolean);
+            })
+          : Promise.resolve([]);
 
-        const sentRefs = deliveries.filter(Boolean);
-        if (sentRefs.length > 0) {
-          await db.saveOrderStaffNotifications(order.id, sentRefs);
-        }
-        return sentRefs;
-      });
+      const maxPromise =
+        maxStaff.length > 0
+          ? maxQueue.enqueue(async () => {
+              const results = await Promise.all(
+                maxStaff.map(async (member) => {
+                  const uid = String(member.platformUserId);
+                  const result = await callMax(
+                    'POST',
+                    `/messages?user_id=${encodeURIComponent(uid)}`,
+                    {
+                      text: maxText,
+                      attachments: buildMaxStaffAttachments(order),
+                    },
+                    uid,
+                  );
+                  const mid = result?.message?.body?.mid || null;
+                  return mid ? { platform: 'max', recipientId: uid, messageId: mid } : null;
+                }),
+              );
+              return results.filter(Boolean);
+            })
+          : Promise.resolve([]);
+
+      const [tgSettled, maxSettled] = await Promise.allSettled([tgPromise, maxPromise]);
+      const sentRefs = [
+        ...(tgSettled.status === 'fulfilled' ? tgSettled.value : []),
+        ...(maxSettled.status === 'fulfilled' ? maxSettled.value : []),
+      ];
+      if (sentRefs.length > 0) {
+        await db.saveOrderStaffNotifications(order.id, sentRefs);
+      }
+      return sentRefs;
     },
 
     async syncStaffOrderMessages(order) {
       const refs = Array.isArray(order.staffNotifications) ? order.staffNotifications : [];
       if (refs.length === 0) return;
 
-      return enqueue(async () => {
+      const tgRefs = refs.filter((r) => r.platform === 'telegram' && config.telegramBotToken);
+      const maxRefs = refs.filter((r) => r.platform === 'max' && config.maxBotToken);
+      const tasks = [];
+
+      if (tgRefs.length > 0) {
         const tgText = formatStaffOrderMessage(order, 'html');
-        const maxText = formatStaffOrderMessage(order, 'plain');
-        await Promise.allSettled(
-          refs.map(async (ref) => {
-            const rid = String(ref.recipientId);
-            if (ref.platform === 'telegram' && config.telegramBotToken) {
-              await callTelegram(
-                'editMessageText',
-                {
-                  chat_id: rid,
-                  message_id: ref.messageId,
-                  text: tgText,
-                  parse_mode: 'HTML',
-                  reply_markup: buildTelegramStaffKeyboard(order),
-                },
-                rid,
-              );
-            } else if (ref.platform === 'max' && config.maxBotToken) {
-              await callMax(
-                'PUT',
-                `/messages?message_id=${encodeURIComponent(String(ref.messageId))}`,
-                {
-                  text: maxText,
-                  attachments: buildMaxStaffAttachments(order),
-                },
-                rid,
-              );
-            }
-          }),
+        tasks.push(
+          tgQueue.enqueue(() =>
+            Promise.allSettled(
+              tgRefs.map((ref) =>
+                callTelegram(
+                  'editMessageText',
+                  {
+                    chat_id: String(ref.recipientId),
+                    message_id: ref.messageId,
+                    text: tgText,
+                    parse_mode: 'HTML',
+                    reply_markup: buildTelegramStaffKeyboard(order),
+                  },
+                  String(ref.recipientId),
+                ),
+              ),
+            ),
+          ),
         );
-      });
+      }
+
+      if (maxRefs.length > 0) {
+        const maxText = formatStaffOrderMessage(order, 'plain');
+        tasks.push(
+          maxQueue.enqueue(() =>
+            Promise.allSettled(
+              maxRefs.map((ref) =>
+                callMax(
+                  'PUT',
+                  `/messages?message_id=${encodeURIComponent(String(ref.messageId))}`,
+                  {
+                    text: maxText,
+                    attachments: buildMaxStaffAttachments(order),
+                  },
+                  String(ref.recipientId),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      await Promise.allSettled(tasks);
     },
 
     async notifyCustomerStatus(order, eventType) {
@@ -503,7 +564,7 @@ export function createNotificationService({
       }
       if (!order.platformUserId) return;
 
-      return enqueue(async () => {
+      return enqueueForPlatform(order.platform, async () => {
         const totalWait = Number(order.requestedWaitMinutes || 15) + Number(order.extraDelayMinutes || 0);
         let message = null;
 
@@ -529,16 +590,34 @@ export function createNotificationService({
     },
 
     async notifyAdminsEvent(text) {
-      return enqueue(async () => {
-        const staff = await db.listStaffRecipients();
-        const admins = staff.filter((m) => m.role === 'admin');
-        if (admins.length === 0) return { sentCount: 0 };
+      const staff = await db.listStaffRecipients();
+      const admins = staff.filter((m) => m.role === 'admin');
+      if (admins.length === 0) return { sentCount: 0 };
 
-        const results = await Promise.all(
-          admins.map((admin) => sendDirectMessengerText(admin.platform, admin.platformUserId, text)),
+      const tgAdmins = admins.filter((a) => a.platform === 'telegram');
+      const maxAdmins = admins.filter((a) => a.platform === 'max');
+      const tasks = [];
+
+      if (tgAdmins.length > 0) {
+        tasks.push(
+          tgQueue.enqueue(() =>
+            Promise.all(tgAdmins.map((admin) => sendDirectMessengerText('telegram', admin.platformUserId, text))),
+          ),
         );
-        return { sentCount: results.filter(Boolean).length };
-      });
+      }
+      if (maxAdmins.length > 0) {
+        tasks.push(
+          maxQueue.enqueue(() =>
+            Promise.all(maxAdmins.map((admin) => sendDirectMessengerText('max', admin.platformUserId, text))),
+          ),
+        );
+      }
+
+      const settled = await Promise.allSettled(tasks);
+      const sentCount = settled
+        .flatMap((s) => (s.status === 'fulfilled' ? s.value : []))
+        .filter(Boolean).length;
+      return { sentCount };
     },
 
     async notifyLowStockAlerts(alerts = []) {
@@ -561,7 +640,7 @@ export function createNotificationService({
     async sendTelegramMessageToChat(chatId, text) {
       const cid = String(chatId || '').trim();
       if (!cid || !config.telegramBotToken) return false;
-      return enqueue(async () => {
+      return tgQueue.enqueue(async () => {
         const result = await callTelegram('sendMessage', { chat_id: cid, text }, cid);
         return Boolean(result);
       });
@@ -616,16 +695,20 @@ export function createNotificationService({
 
     async drain(timeoutMs = 3500) {
       shuttingDown = true;
-      if (queue.length === 0 && activeWorkers === 0) return;
+      if (tgQueue.depth() === 0 && maxQueue.depth() === 0) return;
       await Promise.race([
-        new Promise((resolve) => drainWaiters.push(resolve)),
+        Promise.all([tgQueue.drainPromise(), maxQueue.drainPromise()]),
         sleep(timeoutMs),
       ]);
     },
 
     getStats() {
+      const tgDepth = tgQueue.depth();
+      const mDepth = maxQueue.depth();
       return {
-        queueDepth: queue.length + activeWorkers,
+        queueDepth: tgDepth + mDepth,
+        telegramQueueDepth: tgDepth,
+        maxQueueDepth: mDepth,
         blockedRecipientsCount: blockedRecipients.size,
         telegramConfigured: Boolean(config.telegramBotToken),
         maxConfigured: Boolean(config.maxBotToken),

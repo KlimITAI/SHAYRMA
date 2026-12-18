@@ -101,8 +101,10 @@ export function triggerImpact(style: HapticImpactStyle = 'light'): void {
 
     const maxHaptic = window.WebApp?.HapticFeedback;
     if (hasUsableHapticApi(maxHaptic) && typeof maxHaptic.impactOccurred === 'function') {
-      // Allow MAX Bridge hardware motor fallback on Android when rich Taptic haptics are unavailable
-      maxHaptic.impactOccurred(style, false);
+      // Allow MAX Bridge hardware motor fallback on Android; swallow async bridge timeouts silently
+      void Promise.resolve(maxHaptic.impactOccurred(style, false)).catch(() => {
+        vibrateFallback(VIBRATION_PATTERNS[style]);
+      });
       return;
     }
   } catch {
@@ -127,7 +129,9 @@ export function triggerSelection(): void {
 
     const maxHaptic = window.WebApp?.HapticFeedback;
     if (hasUsableHapticApi(maxHaptic) && typeof maxHaptic.selectionChanged === 'function') {
-      maxHaptic.selectionChanged(false);
+      void Promise.resolve(maxHaptic.selectionChanged(false)).catch(() => {
+        vibrateFallback(VIBRATION_PATTERNS.selection);
+      });
       return;
     }
   } catch {
@@ -150,7 +154,9 @@ export function triggerNotification(type: HapticNotificationType): void {
 
     const maxHaptic = window.WebApp?.HapticFeedback;
     if (hasUsableHapticApi(maxHaptic) && typeof maxHaptic.notificationOccurred === 'function') {
-      maxHaptic.notificationOccurred(type, false);
+      void Promise.resolve(maxHaptic.notificationOccurred(type, false)).catch(() => {
+        vibrateFallback(VIBRATION_PATTERNS[type]);
+      });
       return;
     }
   } catch {

@@ -536,23 +536,66 @@ export async function createDatabase({
         `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
         [normPlatform, normId],
       );
+      let linkedStaffRow = null;
+      if (normPlatform === 'telegram' || normPlatform === 'max') {
+        const linkCol = normPlatform === 'telegram' ? 'linked_telegram_id' : 'linked_max_id';
+        linkedStaffRow = await sql.get(
+          `SELECT * FROM users WHERE ${linkCol} = ? AND role IN ('cook', 'admin') ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`,
+          [normId],
+        );
+      }
+
       const resolvedUsername = username || existing?.username || '';
-      const resolvedRole = isSuperAdminId(adminIds, normPlatform, normId, resolvedUsername)
+      let resolvedRole = isSuperAdminId(adminIds, normPlatform, normId, resolvedUsername)
         ? 'admin'
         : existing?.role || 'guest';
+      if (resolvedRole === 'guest' && linkedStaffRow) {
+        resolvedRole = linkedStaffRow.role === 'admin' ? 'admin' : 'cook';
+      }
+
+      const nextLinkedTg =
+        existing?.linked_telegram_id ||
+        (normPlatform === 'max' && linkedStaffRow?.platform === 'telegram'
+          ? linkedStaffRow.platform_user_id
+          : '');
+      const nextLinkedMax =
+        existing?.linked_max_id ||
+        (normPlatform === 'telegram' && linkedStaffRow?.platform === 'max'
+          ? linkedStaffRow.platform_user_id
+          : '');
 
       if (existing) {
         await sql.run(
           `UPDATE users
-           SET first_name = ?, username = ?, phone = COALESCE(NULLIF(?, ''), phone), role = ?, updated_at = ?
+           SET first_name = ?, username = ?, phone = COALESCE(NULLIF(?, ''), phone), role = ?, linked_telegram_id = ?, linked_max_id = ?, updated_at = ?
            WHERE id = ?`,
-          [firstName || existing.first_name, username || existing.username || '', phone, resolvedRole, ts, existing.id],
+          [
+            firstName || existing.first_name,
+            username || existing.username || '',
+            phone,
+            resolvedRole,
+            nextLinkedTg,
+            nextLinkedMax,
+            ts,
+            existing.id,
+          ],
         );
       } else {
         await sql.run(
-          `INSERT INTO users (platform, platform_user_id, username, first_name, phone, role, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [normPlatform, normId, username || '', firstName || 'Гость', phone || '', resolvedRole, ts, ts],
+          `INSERT INTO users (platform, platform_user_id, linked_telegram_id, linked_max_id, username, first_name, phone, role, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            normPlatform,
+            normId,
+            nextLinkedTg,
+            nextLinkedMax,
+            username || '',
+            firstName || 'Гость',
+            phone || '',
+            resolvedRole,
+            ts,
+            ts,
+          ],
         );
       }
 
@@ -879,10 +922,22 @@ export async function createDatabase({
         err.statusCode = 400;
         throw err;
       }
+      const revokedTs = nowIso();
       await sql.run(
         `UPDATE users SET role = 'guest', linked_telegram_id = '', linked_max_id = '', updated_at = ? WHERE platform = ? AND platform_user_id = ?`,
-        [nowIso(), normPlatform, normId],
+        [revokedTs, normPlatform, normId],
       );
+      if (normPlatform === 'telegram') {
+        await sql.run(`UPDATE users SET linked_telegram_id = '', updated_at = ? WHERE linked_telegram_id = ?`, [
+          revokedTs,
+          normId,
+        ]);
+      } else if (normPlatform === 'max') {
+        await sql.run(`UPDATE users SET linked_max_id = '', updated_at = ? WHERE linked_max_id = ?`, [
+          revokedTs,
+          normId,
+        ]);
+      }
       const updated = await sql.get(
         `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
         [normPlatform, normId],

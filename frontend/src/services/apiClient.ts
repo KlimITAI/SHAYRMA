@@ -104,29 +104,127 @@ async function waitMs(ms: number): Promise<void> {
   await new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 }
 
-export class HttpStatusError extends Error {
+export type ApiErrorKind = 'network' | 'timeout' | 'auth' | 'validation' | 'conflict' | 'server' | 'http';
+
+export class ApiClientError extends Error {
+  readonly kind: ApiErrorKind;
+  readonly status: number;
+  readonly retryable: boolean;
+  readonly path?: string;
+  readonly data?: Record<string, unknown>;
+
   constructor(
     message: string,
-    readonly status: number,
-    readonly data?: Record<string, unknown>,
+    opts: {
+      kind: ApiErrorKind;
+      status: number;
+      retryable?: boolean;
+      path?: string;
+      data?: Record<string, unknown>;
+    },
   ) {
     super(message);
+    this.name = 'ApiClientError';
+    this.kind = opts.kind;
+    this.status = opts.status;
+    this.retryable = Boolean(opts.retryable);
+    this.path = opts.path;
+    this.data = opts.data;
+  }
+}
+
+export class HttpStatusError extends ApiClientError {
+  constructor(
+    message: string,
+    status: number,
+    data?: Record<string, unknown>,
+    path?: string,
+  ) {
+    const kind: ApiErrorKind =
+      status === 401 || status === 403
+        ? 'auth'
+        : status === 409 || status === 423
+          ? 'conflict'
+          : status >= 500
+            ? 'server'
+            : status === 400 || status === 422
+              ? 'validation'
+              : 'http';
+    super(message, {
+      kind,
+      status,
+      retryable: status === 408 || status === 429 || status >= 500,
+      path,
+      data,
+    });
     this.name = 'HttpStatusError';
   }
 }
 
-async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs = 10000): Promise<T> {
+export function classifyApiError(error: unknown): {
+  kind: ApiErrorKind;
+  status: number;
+  message: string;
+} {
+  if (error instanceof ApiClientError) {
+    return { kind: error.kind, status: error.status, message: error.message };
+  }
+  if (error instanceof Error) {
+    if (error.name === 'AbortError' || error.name === 'TimeoutError' || /таймаут|времени ожидания/i.test(error.message)) {
+      return { kind: 'timeout', status: 0, message: error.message };
+    }
+    if (error instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(error.message)) {
+      return {
+        kind: 'network',
+        status: 0,
+        message: 'Нет соединения с сервером (сбой сети или CORS)',
+      };
+    }
+    return { kind: 'http', status: 0, message: error.message };
+  }
+  return { kind: 'http', status: 0, message: 'Неизвестная ошибка запроса' };
+}
+
+function logSanitizedApiFailure(details: {
+  method: string;
+  path: string;
+  kind: ApiErrorKind;
+  status: number;
+  message: string;
+}) {
+  if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+    console.warn(`[api] ${details.method} ${details.path} failed (${details.kind} ${details.status}): ${details.message}`);
+  }
+}
+
+function formatFallbackHttpMessage(status: number, rawText: string, path: string): string {
+  const cleanSnippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (status === 404 && path.startsWith('/api')) {
+    return 'Маршрут API не найден (404) — проверьте адрес сервера в настройках мини-приложения';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return `Сервер временно недоступен (${status})`;
+  }
+  if (status >= 500) {
+    return `Внутренняя ошибка сервера (${status})${cleanSnippet ? `: ${cleanSnippet}` : ''}`;
+  }
+  return `Ошибка запроса (${status})${cleanSnippet ? `: ${cleanSnippet}` : ''}`;
+}
+
+async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs = 8000): Promise<T> {
   const base = resolveApiBaseUrl();
   const token = getStoredSessionToken();
-  const canRetry = isIdempotentRequest(path, options.method, options.body) && !options.signal;
+  const method = (options.method || 'GET').toUpperCase();
+  const canRetry = isIdempotentRequest(path, method, options.body) && !options.signal;
   const maxAttempts = canRetry ? 3 : 1;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
-    const timer = globalThis.setTimeout(
-      () => controller.abort(new Error('Превышено время ожидания ответа от сервера')),
-      timeoutMs,
-    );
+    let timedOut = false;
+    const timer = globalThis.setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error('Сервер не ответил вовремя (превышено время ожидания)'));
+    }, timeoutMs);
 
     try {
       const res = await fetch(`${base}${path}`, {
@@ -141,32 +239,98 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, timeoutMs 
         },
       });
 
-      const data = await res.json().catch(() => ({}));
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          data = {};
+        }
+      }
+
       if (!res.ok) {
         if (canRetry && RETRYABLE_HTTP_STATUSES.has(res.status) && attempt + 1 < maxAttempts) {
-          await waitMs(350 * (attempt + 1));
+          await waitMs(150 * (attempt + 1));
           continue;
         }
-        throw new HttpStatusError(data?.error || `Ошибка запроса (${res.status})`, res.status, data);
+        const serverErr = typeof data?.error === 'string' && data.error.trim()
+          ? data.error.trim()
+          : formatFallbackHttpMessage(res.status, rawText, path);
+        const httpErr = new HttpStatusError(serverErr, res.status, data, path);
+        logSanitizedApiFailure({
+          method,
+          path,
+          kind: httpErr.kind,
+          status: res.status,
+          message: serverErr,
+        });
+        throw httpErr;
       }
       return data as T;
     } catch (error) {
       const callerAborted = Boolean(options.signal?.aborted);
       const isHttp = error instanceof HttpStatusError;
       if (canRetry && !callerAborted && !isHttp && attempt + 1 < maxAttempts) {
-        await waitMs(350 * (attempt + 1));
+        await waitMs(150 * (attempt + 1));
         continue;
       }
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Превышено время ожидания ответа от сервера');
+
+      if (isHttp) {
+        throw error;
       }
-      throw error;
+
+      if (timedOut || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))) {
+        const timeoutErr = new ApiClientError('Сервер не ответил вовремя (превышено время ожидания)', {
+          kind: 'timeout',
+          status: 0,
+          retryable: true,
+          path,
+        });
+        logSanitizedApiFailure({
+          method,
+          path,
+          kind: timeoutErr.kind,
+          status: 0,
+          message: timeoutErr.message,
+        });
+        throw timeoutErr;
+      }
+
+      if (error instanceof ApiClientError) {
+        throw error;
+      }
+
+      const netErr = new ApiClientError(
+        base && typeof window !== 'undefined' && !base.startsWith(window.location?.origin || '')
+          ? 'Нет соединения с сервером (ошибка сети или CORS-политика)'
+          : 'Нет соединения с сервером — проверьте интернет и попробуйте ещё раз',
+        {
+          kind: 'network',
+          status: 0,
+          retryable: true,
+          path,
+        },
+      );
+      logSanitizedApiFailure({
+        method,
+        path,
+        kind: netErr.kind,
+        status: 0,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      throw netErr;
     } finally {
       globalThis.clearTimeout(timer);
     }
   }
 
-  throw new Error('Не удалось выполнить запрос');
+  throw new ApiClientError('Не удалось выполнить запрос к серверу', {
+    kind: 'network',
+    status: 0,
+    retryable: true,
+    path,
+  });
 }
 
 export interface BootstrapResponse {
@@ -176,6 +340,8 @@ export interface BootstrapResponse {
   addons: AddonItem[];
   drinks: DrinkItem[];
   me: AuthUser | null;
+  version?: string;
+  buildTimestamp?: string;
 }
 
 export interface VersionResponse {
@@ -186,15 +352,19 @@ export interface VersionResponse {
 
 export const apiClient = {
   getAppVersion: () =>
-    apiRequest<VersionResponse>(`/api/version?_=${Date.now()}`, {}, 4500),
+    apiRequest<VersionResponse>(`/api/version?_=${Date.now()}`, {}, 4000),
 
-  bootstrap: () => apiRequest<BootstrapResponse>('/api/bootstrap', {}, 7000),
+  bootstrap: () => apiRequest<BootstrapResponse>('/api/bootstrap', {}, 6000),
 
   authenticatePlatform: async (payload: PlatformAuthPayload) => {
-    const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/session', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const data = await apiRequest<{ token: string; user: AuthUser }>(
+      '/api/auth/session',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      6000,
+    );
     setStoredSessionToken(data.token);
     return data;
   },
@@ -327,33 +497,46 @@ export const apiClient = {
     }),
 
   acceptOrder: (orderId: number) =>
-    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/accept`, { method: 'POST' }),
+    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/accept`, { method: 'POST' }, 6000),
 
   delayOrder: (orderId: number, extraMinutes = 15) =>
-    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/delay`, {
-      method: 'POST',
-      body: JSON.stringify({ extraMinutes }),
-    }),
+    apiRequest<{ order: BackendOrder }>(
+      `/api/kitchen/orders/${orderId}/delay`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ extraMinutes }),
+      },
+      6000,
+    ),
 
   readyOrder: (orderId: number, paymentMethod?: PaymentMethod) =>
     apiRequest<{ order: BackendOrder; inventoryDeductedNow: boolean }>(
       `/api/kitchen/orders/${orderId}/ready`,
       { method: 'POST', body: JSON.stringify(paymentMethod ? { paymentMethod } : {}) },
+      6000,
     ),
 
   issueOrder: (orderId: number) =>
-    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/issue`, {
-      method: 'POST',
-    }),
+    apiRequest<{ order: BackendOrder }>(
+      `/api/kitchen/orders/${orderId}/issue`,
+      {
+        method: 'POST',
+      },
+      6000,
+    ),
 
   cancelOrder: (orderId: number, stockAction?: 'return' | 'writeoff', cancelReason?: string) =>
-    apiRequest<{ order: BackendOrder }>(`/api/kitchen/orders/${orderId}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({
-        ...(stockAction ? { stockAction } : {}),
-        ...(cancelReason?.trim() ? { cancelReason: cancelReason.trim() } : {}),
-      }),
-    }),
+    apiRequest<{ order: BackendOrder }>(
+      `/api/kitchen/orders/${orderId}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(stockAction ? { stockAction } : {}),
+          ...(cancelReason?.trim() ? { cancelReason: cancelReason.trim() } : {}),
+        }),
+      },
+      6000,
+    ),
 
   getKitchenStock: () => apiRequest<KitchenStockSummary>('/api/kitchen/stock'),
 

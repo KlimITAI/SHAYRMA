@@ -108,7 +108,8 @@ function CartSheetBody({
   const getDrinkQty = (drinkId: string) =>
     state.drinkLines.find((line) => line.drink.id === drinkId)?.quantity ?? 0;
 
-  const isPhoneRequired = platform === 'web';
+  const effectivePlatform = authUser?.platform || platform;
+  const isPhoneRequired = effectivePlatform === 'web';
   const isBlockedProfile = Boolean(authUser?.isBlocked);
   const isAcceptingOnline =
     (schedule ? schedule.isAcceptingOnlineOrders : true) && !pauseState.paused && !isBlockedProfile;

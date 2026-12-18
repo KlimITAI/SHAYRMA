@@ -120,12 +120,24 @@ export function createWsHub({ server, db, config, heartbeatMs = 25000 }) {
           targetPlatformUserId &&
           u.platform === targetPlatform &&
           String(u.platformUserId) === targetPlatformUserId;
+        if (sameId || directMatch) {
+          client.user = { ...u, ...updatedUser };
+          safeSend(client.ws, 'user:updated', { user: client.user });
+          continue;
+        }
+
         const linkedMatch =
           (targetPlatform === 'telegram' && u.linkedTelegramId && String(u.linkedTelegramId) === targetPlatformUserId) ||
           (targetPlatform === 'max' && u.linkedMaxId && String(u.linkedMaxId) === targetPlatformUserId);
-        if (sameId || directMatch || linkedMatch) {
-          client.user = { ...u, ...updatedUser };
-          safeSend(client.ws, 'user:updated', { user: client.user });
+        if (linkedMatch && u.id && db?.getUserById) {
+          void db
+            .getUserById(u.id)
+            .then((freshSelf) => {
+              if (!freshSelf) return;
+              client.user = { ...u, ...freshSelf };
+              safeSend(client.ws, 'user:updated', { user: client.user });
+            })
+            .catch(() => {});
         }
       }
     },

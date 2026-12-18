@@ -150,6 +150,10 @@ export function readServerConfig(env = process.env) {
     telegramWebhookSecret: env.TELEGRAM_WEBHOOK_SECRET || webhookSecret,
     maxWebhookSecret: env.MAX_WEBHOOK_SECRET || webhookSecret,
     botMode: (env.BOT_MODE || defaultBotMode).toLowerCase(),
+    allowedOrigins: String(env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
     devMode: env.DEV_MODE === 'true',
     buildTimestamp: env.BUILD_TIMESTAMP || String(Date.now()),
     shop: {

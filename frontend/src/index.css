@@ -22,6 +22,8 @@
   scroll-padding-top: 76px;
   scrollbar-width: thin;
   scrollbar-color: #2b2723 transparent;
+  --app-safe-top: env(safe-area-inset-top, 0px);
+  --app-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 ::-webkit-scrollbar {

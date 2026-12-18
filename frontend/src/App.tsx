@@ -33,9 +33,11 @@ const StaffLoginModal = lazy(() =>
 import { ADDON_ITEMS, DRINK_ITEMS, SHAWARMA_ITEMS, SPOT_ADDRESS } from './data/menu';
 import { useServerSyncedNow } from './hooks/useServerSyncedNow';
 import {
+  ApiClientError,
   apiClient,
   getStoredSessionToken,
   resolveApiBaseUrl,
+  setStoredSessionToken,
 } from './services/apiClient';
 import { connectRealtimeWs } from './services/wsClient';
 import { CartProvider, useCart } from './state/CartContext';
@@ -64,6 +66,7 @@ import {
   ensureMiniAppSdkReady,
   getPlatformAuthPayload,
   initMiniAppEnvironment,
+  subscribeMiniAppSdkReady,
 } from './utils/platformBridge';
 
 function AppShell({
@@ -251,92 +254,137 @@ function AppShell({
     [notifyIncomingOnlineOrder],
   );
 
-  const runVersionCheck = useCallback(async () => {
-    const apiBase = resolveApiBaseUrl();
-    const isCrossOriginApi =
-      Boolean(apiBase) &&
-      typeof window !== 'undefined' &&
-      !apiBase.startsWith(window.location.origin);
+  const runVersionCheck = useCallback(
+    async (prefetchedVersion?: { version?: string; buildTimestamp?: string } | null) => {
+      const apiBase = resolveApiBaseUrl();
+      const isCrossOriginApi =
+        Boolean(apiBase) &&
+        typeof window !== 'undefined' &&
+        !apiBase.startsWith(window.location.origin);
 
-    const reloading = await checkAndReloadIfStale(
-      () => apiClient.getAppVersion().catch(() => null),
-      { isCrossOriginApi },
-    );
-    if (reloading) {
-      setIsUpdatingVersion(true);
-    }
-    return reloading;
-  }, []);
+      const reloading = await checkAndReloadIfStale(
+        async () => {
+          if (!isCrossOriginApi && prefetchedVersion?.version) {
+            return {
+              version: prefetchedVersion.version,
+              buildTimestamp: prefetchedVersion.buildTimestamp || prefetchedVersion.version,
+            };
+          }
+          return apiClient.getAppVersion().catch(() => null);
+        },
+        { isCrossOriginApi },
+      );
+      if (reloading) {
+        setIsUpdatingVersion(true);
+      }
+      return reloading;
+    },
+    [],
+  );
 
   useEffect(() => {
     let active = true;
-    initMiniAppEnvironment();
+    const initialPlatform = initMiniAppEnvironment();
+    setPlatform(initialPlatform);
+
+    const resolveInitialAuth = async () => {
+      const initialPayload = getPlatformAuthPayload();
+      // If inside messenger webview without initData yet, give external SDK at most 450ms while bootstrap flies in parallel
+      if (initialPayload.platform !== 'web' && !initialPayload.initData) {
+        await ensureMiniAppSdkReady({ maxWaitMs: 450 });
+        if (!active) return null;
+      }
+
+      const detected = initMiniAppEnvironment();
+      setPlatform(detected);
+      const payload = getPlatformAuthPayload();
+      const hasToken = Boolean(getStoredSessionToken());
+
+      if (payload.platform === 'web' && hasToken) {
+        return { detected, authRes: null as { token: string; user: AuthUser } | null };
+      }
+      if (payload.platform !== 'web' && !payload.initData) {
+        return { detected, authRes: null as { token: string; user: AuthUser } | null };
+      }
+
+      const authRes = await apiClient.authenticatePlatform(payload).catch(() => null);
+      return { detected, authRes };
+    };
+
+    const bootPromise = refreshBootstrap();
+    const authPromise = resolveInitialAuth();
 
     void (async () => {
       try {
-        await ensureMiniAppSdkReady();
+        const [boot, authOutcome] = await Promise.all([bootPromise, authPromise]);
         if (!active) return;
 
-        const detected = initMiniAppEnvironment();
+        const detected = authOutcome?.detected || initMiniAppEnvironment();
         setPlatform(detected);
 
-        const reloading = await runVersionCheck();
-        if (!active || reloading) return;
-
-        const needsSession = !getStoredSessionToken() || detected !== 'web';
-        const bootPromise = refreshBootstrap();
-        const authPromise = needsSession
-          ? apiClient.authenticatePlatform(getPlatformAuthPayload()).catch(() => null)
-          : Promise.resolve(null);
-
-        const [boot, initialAuthRes] = await Promise.all([bootPromise, authPromise]);
-        if (!active) return;
-
-        let activeAuthRes = initialAuthRes;
-        if (!activeAuthRes && !boot.me) {
-          const fallbackPayload = getPlatformAuthPayload();
-          activeAuthRes = await apiClient.authenticatePlatform(fallbackPayload).catch(() => null);
-          if (!activeAuthRes && fallbackPayload.platform !== 'web') {
-            // If Messenger initData is temporarily empty or stale in WebView, establish a live web session instead of dropping offline.
-            activeAuthRes = await apiClient
-              .authenticatePlatform({
-                platform: 'web',
-                initData: '',
-                webUserId: `fallback-${Date.now().toString(36)}`,
-                firstName: fallbackPayload.firstName || 'Гость',
-              })
-              .catch(() => null);
-          }
+        let activeAuthRes = authOutcome?.authRes || null;
+        if (!activeAuthRes && detected === 'web' && !boot.me) {
+          activeAuthRes = await apiClient.authenticatePlatform(getPlatformAuthPayload()).catch(() => null);
           if (!active) return;
         }
 
-        const activeUser = activeAuthRes?.user || boot.me;
+        // Preserve role continuity on messenger launch: only accept boot.me when not switching platforms awkwardly,
+        // or when explicit staff/admin session exists in matching messenger.
+        const matchingBootUser =
+          boot.me && (detected === 'web' || boot.me.platform === detected) ? boot.me : null;
+        const activeUser = activeAuthRes?.user || matchingBootUser;
+
         if (activeAuthRes?.token) {
           setSessionToken(activeAuthRes.token);
         }
         setAuthUser(activeUser);
+        setIsInitializing(false);
 
+        // Version check and secondary lists run non-blockingly after storefront is already visible
+        void runVersionCheck(boot);
         if (activeUser) {
-          await Promise.all([
-            refreshMyOrders(),
-            activeUser.role === 'cook' || activeUser.role === 'admin'
-              ? refreshKitchenOrders({ alertUnseenOnline: false })
-              : Promise.resolve(),
-          ]);
+          void refreshMyOrders();
+          if (activeUser.role === 'cook' || activeUser.role === 'admin') {
+            void refreshKitchenOrders({ alertUnseenOnline: false });
+          }
         }
       } catch {
         if (active) {
           setBackendOnline(false);
-        }
-      } finally {
-        if (active) {
           setIsInitializing(false);
         }
       }
     })();
 
+    const unsubscribeSdk = subscribeMiniAppSdkReady(() => {
+      if (!active) return;
+      const upgradedPlatform = initMiniAppEnvironment();
+      setPlatform(upgradedPlatform);
+      const nextPayload = getPlatformAuthPayload();
+      const cur = authUserRef.current;
+      if (
+        nextPayload.platform !== 'web' &&
+        nextPayload.initData &&
+        (!cur || cur.platform !== nextPayload.platform)
+      ) {
+        void apiClient
+          .authenticatePlatform(nextPayload)
+          .then((res) => {
+            if (!active) return;
+            setAuthUser(res.user);
+            setSessionToken(res.token);
+            void refreshMyOrders();
+            if (res.user.role === 'cook' || res.user.role === 'admin') {
+              void refreshKitchenOrders({ alertUnseenOnline: false });
+            }
+          })
+          .catch(() => undefined);
+      }
+    });
+
     return () => {
       active = false;
+      unsubscribeSdk();
     };
   }, [refreshBootstrap, refreshKitchenOrders, refreshMyOrders, runVersionCheck]);
 
@@ -537,9 +585,6 @@ function AppShell({
               return exists ? prev.map((o) => (o.id === order.id ? order : o)) : [order, ...prev];
             });
             setOrdersRefreshKey((k) => k + 1);
-            if (order.status === 'ready' || order.status === 'cancelled') {
-              setInventoryRefreshKey((k) => k + 1);
-            }
 
             if (msg.event === 'order:created') {
               notifyIncomingOnlineOrder(order);
@@ -656,34 +701,24 @@ function AppShell({
   };
 
   const handleSubmitCustomerOrder = async () => {
-    if (!backendOnline) {
-      try {
-        await refreshBootstrap();
-      } catch {
-        throw new Error('Нет связи с сервером — проверьте интернет и попробуйте ещё раз');
-      }
-    }
+    const authPayload = getPlatformAuthPayload();
+    const needsAuthRefresh =
+      !getStoredSessionToken() ||
+      (authPayload.platform !== 'web' && authUser?.platform !== authPayload.platform);
 
-    if (!getStoredSessionToken()) {
-      try {
-        const authPayload = getPlatformAuthPayload();
-        let auth = await apiClient.authenticatePlatform(authPayload).catch(() => null);
-        if (!auth && authPayload.platform !== 'web') {
-          auth = await apiClient
-            .authenticatePlatform({
-              platform: 'web',
-              initData: '',
-              webUserId: `guest-${Date.now().toString(36)}`,
-              firstName: authPayload.firstName || 'Гость',
-            })
-            .catch(() => null);
+    if (needsAuthRefresh) {
+      if (authPayload.platform !== 'web' && !authPayload.initData) {
+        if (!authUser) {
+          throw new Error(
+            authPayload.platform === 'max'
+              ? 'Не получены данные авторизации MAX (initData). Откройте приложение заново через кнопку бота MAX.'
+              : 'Не получены данные авторизации Telegram (initData). Откройте приложение заново через кнопку бота.',
+          );
         }
-        if (auth?.token) {
-          setSessionToken(auth.token);
-          setAuthUser(auth.user);
-        }
-      } catch {
-        // Proceed cleanly so createOrder gives explicit server feedback
+      } else {
+        const auth = await apiClient.authenticatePlatform(authPayload);
+        setSessionToken(auth.token);
+        setAuthUser(auth.user);
       }
     }
 
@@ -704,7 +739,7 @@ function AppShell({
       })),
     ];
 
-    const res = await apiClient.createOrder({
+    const orderPayload = {
       customerName: state.customerName.trim() || undefined,
       phone: state.phone,
       fulfillment: state.fulfillment,
@@ -713,7 +748,33 @@ function AppShell({
       comment: state.comment,
       idempotencyKey: state.checkoutIdempotencyKey,
       items,
-    });
+    };
+
+    let res: { order: BackendOrder; deduplicated?: boolean };
+    try {
+      res = await apiClient.createOrder(orderPayload);
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        const retryAuthPayload = getPlatformAuthPayload();
+        if (retryAuthPayload.platform !== 'web' && !retryAuthPayload.initData) {
+          setStoredSessionToken('');
+          setSessionToken('');
+          throw new Error(
+            retryAuthPayload.platform === 'max'
+              ? 'Сессия MAX истекла или не подтверждена (401). Перезапустите мини-приложение из бота MAX.'
+              : 'Сессия Telegram истекла или не подтверждена (401). Перезапустите мини-приложение из бота.',
+          );
+        }
+        const refreshed = await apiClient.authenticatePlatform(retryAuthPayload);
+        setSessionToken(refreshed.token);
+        setAuthUser(refreshed.user);
+        res = await apiClient.createOrder(orderPayload);
+      } else {
+        throw error;
+      }
+    }
+
+    setBackendOnline(true);
 
     setAuthUser((prev) =>
       prev
@@ -969,7 +1030,8 @@ function AppShell({
             >
               <KitchenView
                 role={role}
-                refreshKey={inventoryRefreshKey + catalogRefreshKey}
+                stockRefreshKey={inventoryRefreshKey}
+                recipesRefreshKey={catalogRefreshKey}
                 orders={kitchenOrders}
                 waitMinutes={waitMinutes}
                 settings={settings}

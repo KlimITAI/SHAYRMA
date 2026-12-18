@@ -91,7 +91,7 @@ export function createOrderService({
         idempotencyKey,
       });
 
-      const hydrated = (await db.getOrderById(order.id)) || order;
+      const hydrated = order;
       const isLargeOrder =
         hydrated.source !== 'window' &&
         Number(hydrated.totalPriceRub || 0) >= Number(settings.largeOrderThresholdRub || 3000);
@@ -137,7 +137,7 @@ export function createOrderService({
         idempotencyKey,
       });
 
-      const hydrated = (await db.getOrderById(order.id)) || order;
+      const hydrated = order;
       if (!order.deduplicated) {
         hub.broadcastToStaff('order:created', { order: hydrated });
         await dispatchNotifications(() => notifications.notifyNewOrderToStaff(hydrated));

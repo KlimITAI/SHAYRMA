@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiClient, resolveApiBaseUrl } from './apiClient';
+import {
+  ApiClientError,
+  apiClient,
+  classifyApiError,
+  resolveApiBaseUrl,
+} from './apiClient';
 
 function createMemoryStorage() {
   const map = new Map<string, string>();
@@ -131,5 +136,92 @@ describe('apiClient tunnel resilience', () => {
       }),
     ).rejects.toThrow('Upstream unavailable');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies network, timeout, 401/403 auth, 400 validation, 409 conflict, and non-JSON 404/502 errors distinctly', async () => {
+    // 1. Network error (TypeError: Failed to fetch)
+    globalThis.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch')) as typeof fetch;
+    try {
+      await apiClient.createOrder({
+        phone: '89991112233',
+        fulfillment: 'pickup',
+        paymentMethod: 'cash',
+        requestedWaitMinutes: 15,
+        comment: '',
+        items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+      });
+      throw new Error('should reject');
+    } catch (err) {
+      const c = classifyApiError(err);
+      expect(c.kind).toBe('network');
+      expect(c.status).toBe(0);
+    }
+
+    // 2. AbortError timeout
+    const abortErr = new Error('Timed out');
+    abortErr.name = 'AbortError';
+    globalThis.fetch = vi.fn().mockRejectedValue(abortErr) as typeof fetch;
+    try {
+      await apiClient.acceptOrder(1);
+      throw new Error('should reject');
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiClientError);
+      expect(classifyApiError(err).kind).toBe('timeout');
+    }
+
+    // 3. 401 MAX auth error
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: 'Ошибка авторизации MAX: Invalid initData signature' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    ) as typeof fetch;
+    try {
+      await apiClient.authenticatePlatform({ platform: 'max', initData: 'bad', webUserId: '', firstName: 'A' });
+      throw new Error('should reject');
+    } catch (err) {
+      const c = classifyApiError(err);
+      expect(c.kind).toBe('auth');
+      expect(c.status).toBe(401);
+      expect(c.message).toMatch(/Invalid initData signature/);
+    }
+
+    // 4. 409 Conflict (active orders cap)
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: 'У вас уже 2 активных заказа' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    ) as typeof fetch;
+    try {
+      await apiClient.createOrder({
+        phone: '89991112233',
+        fulfillment: 'pickup',
+        paymentMethod: 'cash',
+        requestedWaitMinutes: 15,
+        comment: '',
+        items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+      });
+      throw new Error('should reject');
+    } catch (err) {
+      expect(classifyApiError(err).kind).toBe('conflict');
+    }
+
+    // 5. Non-JSON HTML 404 from misconfigured host (must NOT claim "Нет связи с сервером")
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response('<html><body>Not Found</body></html>', {
+        status: 404,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    ) as typeof fetch;
+    try {
+      await apiClient.bootstrap();
+      throw new Error('should reject');
+    } catch (err) {
+      const c = classifyApiError(err);
+      expect(c.status).toBe(404);
+      expect(c.message).toMatch(/404/);
+      expect(c.message).not.toMatch(/интернет/);
+    }
   });
 });

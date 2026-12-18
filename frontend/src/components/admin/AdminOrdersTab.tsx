@@ -43,7 +43,13 @@ const PAYMENT_LABELS: Record<PaymentMethod, string> = {
 
 const PAGE_LIMIT = 25;
 
-export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
+export function AdminOrdersTab({
+  refreshKey,
+  serverNow,
+}: {
+  refreshKey: number;
+  serverNow?: string;
+}) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [period, setPeriod] = useState<'today' | 'week' | 'all'>('today');
@@ -66,7 +72,8 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
   }, [searchDraft]);
 
   const computeDateFrom = useCallback(() => {
-    const now = new Date();
+    const parsedServerNow = serverNow ? Date.parse(serverNow) : Number.NaN;
+    const now = Number.isFinite(parsedServerNow) ? new Date(parsedServerNow) : new Date();
     if (period === 'today') {
       return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Novokuznetsk' }).format(now);
     }
@@ -75,7 +82,7 @@ export function AdminOrdersTab({ refreshKey }: { refreshKey: number }) {
       return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Novokuznetsk' }).format(weekAgo);
     }
     return undefined;
-  }, [period]);
+  }, [period, serverNow]);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);

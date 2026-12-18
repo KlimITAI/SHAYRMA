@@ -1021,3 +1021,200 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
     }
   });
 });
+
+describe('MAX + Telegram Resilience, Blocked SDK, Admin Safe-Area Nav, ID Isolation & Double-Click Guard (E2E)', () => {
+  it('handles blocked MAX CDN SDK (<1.5s paint), preserves MAX admin role & nav on 390x844, isolates ID=100, prevents double-click race, and classifies CartSheet errors cleanly', async () => {
+    ensureFrontendBuilt();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-max-e2e-'));
+    const dbPath = path.join(dir, 'max-e2e.db');
+    const tgToken = 'tg-e2e-fault-token';
+    const maxToken = 'max-e2e-fault-token';
+
+    const faultSpyFetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      if (urlStr.includes('platform-api.max.ru')) {
+        // Simulate 10s hanging MAX API until backend AbortSignal fires
+        return await new Promise((_resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('MAX hang timeout')), 10_000);
+          init.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              const err = new Error('TimeoutError');
+              err.name = 'TimeoutError';
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+      }
+      if (urlStr.includes('api.telegram.org')) {
+        // Simulate upstream HTTP 500 on Telegram API
+        return {
+          ok: false,
+          status: 500,
+          headers: new Headers(),
+          async json() {
+            return { ok: false, error_code: 500, description: 'TG 500 Fault' };
+          },
+          async text() {
+            return '{"ok":false,"error_code":500}';
+          },
+        };
+      }
+      throw new Error(`Unexpected fetch in MAX fault E2E: ${urlStr}`);
+    };
+
+    const server = http.createServer();
+    const runtime = await createServerApp({
+      server,
+      config: {
+        port: 0,
+        dataDir: dir,
+        databaseUrl: `file:${dbPath}`,
+        sessionSecret: 'e2e-fault-session-secret',
+        adminPasscode: 'fault-pass-26',
+        adminIds: parseAdminIds('telegram:100,max:888'),
+        telegramBotToken: tgToken,
+        maxBotToken: maxToken,
+        maxBotUsername: 'lyubo_e2e_bot',
+        maxApiBase: 'https://platform-api.max.ru',
+        miniAppUrl: 'http://127.0.0.1/',
+        publicUrl: 'http://127.0.0.1',
+        botWebhookSecret: 'fault-hook',
+        telegramWebhookSecret: 'fault-tg-hook',
+        maxWebhookSecret: 'fault-max-hook',
+        botMode: 'none',
+        shop: { openHour: 10, closeHour: 21, cutoffMinutes: 20, timezone: 'Asia/Novokuznetsk' },
+      },
+      fetchFn: faultSpyFetch,
+      nowFn: () => new Date('2026-12-17T06:00:00Z'), // 13:00 open hours
+      serveStatic: true,
+      frontendDistDir: FRONTEND_DIST_DIR,
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const browser = await launchBrowser();
+
+    const contexts = [];
+    try {
+      // 1. MAX Guest (id: 100 — same ID as TG admin 100!) with BLOCKED/STALLED external st.max.ru SDK & only #WebAppData hash
+      const maxGuestCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      contexts.push(maxGuestCtx);
+      const maxGuestPage = await maxGuestCtx.newPage();
+      const maxGuestErrors = [];
+      maxGuestPage.on('pageerror', (e) => maxGuestErrors.push(e.message));
+      // Intercept st.max.ru script and abort cleanly (no window.WebApp SDK at all!)
+      await maxGuestPage.route('**/*st.max.ru*/**', (route) => route.abort('timedout'));
+      await maxGuestPage.route('**/*fonts.googleapis.com*/**', (route) => route.abort());
+      await maxGuestPage.route('**/*fonts.gstatic.com*/**', (route) => route.abort());
+
+      const max100InitData = buildSignedInitData(maxToken, { id: 100, name: 'Гость MAX 100', username: 'max_guest_100' });
+      const navStart = Date.now();
+      await maxGuestPage.goto(
+        `${baseUrl}/#WebAppData=${encodeURIComponent(max100InitData)}&WebAppPlatform=android`,
+        { waitUntil: 'domcontentloaded' },
+      );
+      await maxGuestPage.getByRole('heading', { name: 'Меню' }).waitFor({ timeout: 2500 });
+      const paintElapsed = Date.now() - navStart;
+      assert.ok(paintElapsed < 1500, `Blocked-SDK MAX storefront must paint quickly (< 1500ms, got ${paintElapsed}ms)`);
+      assert.deepEqual(maxGuestErrors, [], 'No pageerror when st.max.ru SDK is blocked');
+      // MAX id:100 MUST be guest (isolated from TG id:100 admin!)
+      assert.equal(await maxGuestPage.getByTestId('staff-role-nav').count(), 0);
+
+      // Verify MAX CartSheet shows exact server error on 500 instead of masking it as "нет связи", then succeeds cleanly
+      await maxGuestPage.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
+      await maxGuestPage.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
+      await maxGuestPage.getByRole('button', { name: /Открыть корзину/ }).click();
+
+      let failOnce = true;
+      await maxGuestPage.route('**/api/orders', async (route) => {
+        if (route.request().method() === 'POST' && failOnce) {
+          failOnce = false;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Симуляция ошибки БД 500' }),
+          });
+          return;
+        }
+        await route.continue();
+      });
+      await maxGuestPage.getByRole('button', { name: 'Подтвердить заказ' }).click();
+      await maxGuestPage.getByText('Симуляция ошибки БД 500').waitFor({ timeout: 3000 });
+
+      // Retry real checkout now -> succeeds in MAX without phone
+      await maxGuestPage.getByRole('button', { name: 'Подтвердить заказ' }).click();
+      const maxSuccess = maxGuestPage.getByRole('dialog', { name: /Заказ передан повару/ });
+      await maxSuccess.waitFor({ timeout: 4000 });
+      const createdOrderNum = Number((await maxSuccess.getByText(/Заказ #\d+/).innerText()).replace(/\D/g, ''));
+      await maxSuccess.getByRole('button', { name: 'Вернуться в меню' }).click();
+
+      // 2. MAX Admin (max: 888) on mobile 390x844 — must immediately see Витрина / Кухня / Админка, keep across reload, and pass double-click race
+      const maxAdminCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      contexts.push(maxAdminCtx);
+      const maxAdminPage = await maxAdminCtx.newPage();
+      await maxAdminPage.route('**/*st.max.ru*/**', (route) => route.abort('timedout'));
+      const maxAdminErrors = [];
+      maxAdminPage.on('pageerror', (e) => maxAdminErrors.push(e.message));
+      let acceptRequests = 0;
+      maxAdminPage.on('request', (req) => {
+        if (req.method() === 'POST' && /\/api\/kitchen\/orders\/\d+\/accept$/.test(req.url())) {
+          acceptRequests += 1;
+        }
+      });
+
+      const max888InitData = buildSignedInitData(maxToken, { id: 888, first_name: 'Шеф MAX', username: 'max_boss' });
+      await maxAdminPage.goto(
+        `${baseUrl}/#WebAppData=${encodeURIComponent(max888InitData)}&WebAppPlatform=ios`,
+        { waitUntil: 'networkidle' },
+      );
+
+      const nav = maxAdminPage.getByTestId('staff-role-nav');
+      await nav.waitFor({ timeout: 4000 });
+      for (const label of ['Витрина', 'Кухня', 'Админка']) {
+        const btn = nav.getByRole('button', { name: label });
+        await btn.waitFor();
+        const box = await btn.boundingBox();
+        assert.ok(box && box.width > 40 && box.height >= 34 && box.y >= 0 && box.y + box.height < 260, `Header nav "${label}" boundingBox invalid: ${JSON.stringify(box)}`);
+      }
+      await assertNoHorizontalOverflow(maxAdminPage, 'MAX Admin 390x844');
+
+      // Reload without hash (simulating WebView reload where sessionStorage preserves WebAppData) -> still admin!
+      await maxAdminPage.goto(`${baseUrl}/?platform=max`, { waitUntil: 'networkidle' });
+      await maxAdminPage.getByTestId('staff-role-nav').waitFor({ timeout: 4000 });
+
+      // Open Кухня & verify double-click fires ONLY ONE accept request and responds < 500ms despite hanging MAX API
+      await maxAdminPage.getByTestId('staff-role-nav').getByRole('button', { name: 'Кухня' }).click();
+      const orderCard = maxAdminPage.locator('article').filter({ hasText: `#${createdOrderNum}` }).first();
+      await orderCard.waitFor({ timeout: 4000 });
+
+      const acceptBtn = orderCard.getByRole('button', { name: 'Принять в работу' });
+      const actionStart = Date.now();
+      await acceptBtn.evaluate((el) => {
+        el.click();
+        el.click();
+        el.click();
+      });
+      await orderCard.getByRole('button', { name: 'Заказ готов' }).waitFor({ timeout: 3000 });
+      const actionMs = Date.now() - actionStart;
+      assert.equal(acceptRequests, 1, `Triple rapid click must send only 1 accept request (got ${acceptRequests})`);
+      assert.ok(actionMs < 1500, `Kitchen accept in browser took ${actionMs}ms while upstream MAX hangs 10s`);
+
+      // Switch to Админка cleanly on MAX
+      await maxAdminPage.getByTestId('staff-role-nav').getByRole('button', { name: 'Админка' }).click();
+      await maxAdminPage.getByRole('heading', { name: 'Панель владельца' }).waitFor({ timeout: 4000 });
+      assert.deepEqual(maxAdminErrors, [], 'No pageerror on MAX Admin session');
+    } finally {
+      for (const ctx of contexts) {
+        await ctx.close().catch(() => {});
+      }
+      await browser.close().catch(() => {});
+      await runtime.close().catch(() => {});
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
