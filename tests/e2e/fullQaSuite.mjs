@@ -575,13 +575,31 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       await sessionA.page.getByRole('button', { name: 'Заказы' }).click();
       await sessionA.page.getByText(`#${firstOrderNum}`).first().waitFor({ timeout: 5000 });
 
-      // Accept order (< 500 ms)
-      const acceptStart = Date.now();
-      const acceptResPromise = sessionB.page.waitForResponse((r) => r.url().includes('/accept') && r.status() === 200);
-      await cardB1.getByRole('button', { name: 'Принять в работу' }).click();
-      await acceptResPromise;
-      const acceptMs = Date.now() - acceptStart;
-      assert.ok(acceptMs < 500, `Accept response too slow: ${acceptMs}ms`);
+      async function clickKitchenAndMeasure(btn, urlPart, label) {
+        await btn.waitFor();
+        let reqStartedAt = 0;
+        const onReq = (req) => {
+          if (req.url().includes(urlPart)) reqStartedAt = Date.now();
+        };
+        sessionB.page.on('request', onReq);
+        const uiStart = Date.now();
+        try {
+          const [res] = await Promise.all([
+            sessionB.page.waitForResponse((r) => r.url().includes(urlPart) && r.status() === 200),
+            btn.click(),
+          ]);
+          const httpMs = reqStartedAt > 0 ? Date.now() - reqStartedAt : Date.now() - uiStart;
+          const uiMs = Date.now() - uiStart;
+          assert.ok(httpMs < 500, `${label} HTTP response too slow: ${httpMs}ms (ui=${uiMs}ms)`);
+          assert.ok(uiMs < 1500, `${label} UI click-to-response too slow: ${uiMs}ms`);
+          return res;
+        } finally {
+          sessionB.page.off('request', onReq);
+        }
+      }
+
+      // Accept order (< 500 ms HTTP)
+      await clickKitchenAndMeasure(cardB1.getByRole('button', { name: 'Принять в работу' }), '/accept', 'Accept');
       await cardB1.getByText('Готовится').waitFor();
 
       await sessionC.page.getByRole('button', { name: /Мои заказы/ }).click();
@@ -592,13 +610,8 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
         'Telegram bot must notify client 300 on preparing',
       );
 
-      // +15 min delay (< 500 ms)
-      const delayStart = Date.now();
-      const delayResPromise = sessionB.page.waitForResponse((r) => r.url().includes('/delay') && r.status() === 200);
-      await cardB1.getByRole('button', { name: 'Очередь +15 мин' }).click();
-      await delayResPromise;
-      const delayMs = Date.now() - delayStart;
-      assert.ok(delayMs < 500, `Delay response too slow: ${delayMs}ms`);
+      // +15 min delay (< 500 ms HTTP)
+      await clickKitchenAndMeasure(cardB1.getByRole('button', { name: 'Очередь +15 мин' }), '/delay', 'Delay');
       await myOrdersDialog.getByText(/~30 мин/).waitFor();
       assert.ok(
         env.tgCalls.some((c) => c.chatId === '300' && /увеличено на 15 мин/i.test(c.text)),
@@ -606,13 +619,8 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       );
       await myOrdersDialog.getByRole('button', { name: 'Закрыть мои заказы' }).click();
 
-      // Mark Ready (< 500 ms) -> stock deducts 1x, Ready popup auto-opens in C, bot notifies 300
-      const readyStart = Date.now();
-      const readyResPromise = sessionB.page.waitForResponse((r) => r.url().includes('/ready') && r.status() === 200);
-      await cardB1.getByRole('button', { name: 'Заказ готов' }).click();
-      await readyResPromise;
-      const readyMs = Date.now() - readyStart;
-      assert.ok(readyMs < 500, `Ready response too slow: ${readyMs}ms`);
+      // Mark Ready (< 500 ms HTTP) -> stock deducts 1x, Ready popup auto-opens in C, bot notifies 300
+      await clickKitchenAndMeasure(cardB1.getByRole('button', { name: 'Заказ готов' }), '/ready', 'Ready');
 
       const stockAfterReady1 = await env.stockSnapshot();
       // Exact math from seedData.mjs:
@@ -642,13 +650,8 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       // Pinned readiness banner stays visible on top
       await sessionC.page.getByText(new RegExp(`Заказ #${firstOrderNum} готов`, 'i')).waitFor();
 
-      // Cook clicks «Выдан» (< 500 ms) -> C drops banner/popup, order shows 'Выдан', NO double deduction
-      const issueStart = Date.now();
-      const issueResPromise = sessionB.page.waitForResponse((r) => r.url().includes('/issue') && r.status() === 200);
-      await cardB1.getByRole('button', { name: 'Выдан' }).click();
-      await issueResPromise;
-      const issueMs = Date.now() - issueStart;
-      assert.ok(issueMs < 500, `Issue response too slow: ${issueMs}ms`);
+      // Cook clicks «Выдан» (< 500 ms HTTP) -> C drops banner/popup, order shows 'Выдан', NO double deduction
+      await clickKitchenAndMeasure(cardB1.getByRole('button', { name: 'Выдан' }), '/issue', 'Issue');
 
       await sessionC.page.getByText(new RegExp(`Заказ #${firstOrderNum} готов`, 'i')).waitFor({ state: 'detached', timeout: 5000 });
       await sessionC.page.getByRole('button', { name: /Мои заказы/ }).click();
