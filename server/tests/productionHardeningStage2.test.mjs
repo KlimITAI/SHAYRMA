@@ -269,8 +269,8 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
     }
   });
 
-  it('enforces max 2 active orders, large-order badge threshold, blacklist, and profile autofill', async () => {
-    const now = new Date('2026-12-17T06:00:00Z');
+  it('enforces 1 active order, 15m cooldown, admin exemption, large-order badge threshold, blacklist, and profile autofill', async () => {
+    let now = new Date('2026-12-17T06:00:00Z');
     const srv = await startStage2Harness({ getNow: () => now });
 
     try {
@@ -287,7 +287,11 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
         method: 'POST',
         body: {
           platform: 'telegram',
-          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 702, first_name: 'Sergey' }),
+          initData: buildSignedInitData(srv.config.telegramBotToken, {
+            id: 702,
+            first_name: 'Sergey',
+            username: 'sergey_tg',
+          }),
         },
       });
       const custToken = customerAuth.data.token;
@@ -303,7 +307,7 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
         items: [{ kind: 'shawarma', itemId: 'lyubo-kazachya', quantity: qty, addonIds: [], removedIngredients: [] }],
       });
 
-      // Order 1 (large >= 3000: 7 * 470 = 3290 RUB) -> verify large order warning in Telegram notification
+      // Order 1 (large >= 3000: 7 * 470 = 3290 RUB) -> verify large order warning, username, ID & block inline button
       srv.tgCalls.length = 0;
       const ord1 = await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
@@ -312,17 +316,25 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
       });
       assert.equal(ord1.status, 201);
       assert.equal(ord1.data.order.customerName, 'Сергей Иванов');
+      assert.equal(ord1.data.order.customerUsername, 'sergey_tg');
 
       await new Promise((r) => setTimeout(r, 60));
       assert.ok(srv.tgCalls.some((c) => /КРУПНЫЙ ЗАКАЗ/i.test(c.body?.text || '')));
+      assert.ok(srv.tgCalls.some((c) => /@sergey_tg/i.test(c.body?.text || '') && /ID: 702/.test(c.body?.text || '')));
+      assert.ok(
+        srv.tgCalls.some((c) =>
+          JSON.stringify(c.body?.reply_markup || {}).includes('Заблокировать клиента'),
+        ),
+      );
 
-      // Order 2 -> allowed
-      const ord2 = await reqJson(srv.baseUrl, '/api/orders', {
+      // Order 2 immediately -> blocked by strict 1 active order limit (409)
+      const ord2ActiveBlocked = await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
         token: custToken,
         body: makeOrderBody(2, 1),
       });
-      assert.equal(ord2.status, 201);
+      assert.equal(ord2ActiveBlocked.status, 409);
+      assert.match(ord2ActiveBlocked.data.error, /активный заказ/i);
 
       // Re-auth with TG initData containing old first_name -> savedName and phone stay intact
       const reAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
@@ -335,22 +347,8 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
       assert.equal(reAuth.data.user.savedName, 'Сергей Иванов');
       assert.equal(reAuth.data.user.phone, '+79997776655');
 
-      // Order 3 -> blocked by 2 active orders limit
-      const ord3Blocked = await reqJson(srv.baseUrl, '/api/orders', {
-        method: 'POST',
-        token: custToken,
-        body: makeOrderBody(3, 1),
-      });
-      assert.equal(ord3Blocked.status, 409);
-      assert.match(ord3Blocked.data.error, /2 активных заказа/);
-
       // Mark order 1 ready & close shift (moves ready -> issued, freeing active slot)
       await reqJson(srv.baseUrl, `/api/kitchen/orders/${ord1.data.order.id}/ready`, {
-        method: 'POST',
-        token: adminToken,
-        body: {},
-      });
-      await reqJson(srv.baseUrl, `/api/kitchen/orders/${ord2.data.order.id}/ready`, {
         method: 'POST',
         token: adminToken,
         body: {},
@@ -361,17 +359,47 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
         body: { force: true },
       });
       assert.equal(closeRes.status, 200);
-      assert.equal(closeRes.data.autoArchivedCount, 2);
+      assert.equal(closeRes.data.autoArchivedCount, 1);
 
-      // Now customer can place order 3 again!
-      const ord3Allowed = await reqJson(srv.baseUrl, '/api/orders', {
+      // Immediately after issued within 15 minutes -> rejected with 429 cooldown & remaining minutes!
+      const ord2Cooldown = await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
         token: custToken,
-        body: makeOrderBody('3-retry', 1),
+        body: makeOrderBody('2-cooldown', 1),
       });
-      assert.equal(ord3Allowed.status, 201);
+      assert.equal(ord2Cooldown.status, 429);
+      assert.match(ord2Cooldown.data.error, /15 минут/i);
+      assert.match(ord2Cooldown.data.error, /Подождите ещё \d+ мин/i);
 
-      // Admin blocks customer -> rejected with 403
+      // Admin IS exempt from 15-minute cooldown & can place back-to-back test orders cleanly
+      const adminOrd1 = await reqJson(srv.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: adminToken,
+        body: makeOrderBody('admin-1', 1),
+      });
+      const adminOrd2 = await reqJson(srv.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: adminToken,
+        body: makeOrderBody('admin-2', 1),
+      });
+      assert.equal(adminOrd1.status, 201);
+      assert.equal(adminOrd2.status, 201);
+
+      // Advance clock +16 minutes -> customer can order again!
+      now = new Date(now.getTime() + 16 * 60_000);
+      const ord2Allowed = await reqJson(srv.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: custToken,
+        body: makeOrderBody('2-retry', 1),
+      });
+      assert.equal(ord2Allowed.status, 201);
+      await reqJson(srv.baseUrl, `/api/kitchen/orders/${ord2Allowed.data.order.id}/cancel`, {
+        method: 'POST',
+        token: adminToken,
+        body: {},
+      });
+
+      // Admin blocks customer -> rejected with 403 exact phrase
       const blockRes = await reqJson(srv.baseUrl, '/api/admin/customers/telegram/702/block', {
         method: 'PATCH',
         token: adminToken,
@@ -386,13 +414,14 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
       assert.equal(listRes.data.customers.length, 1);
       assert.equal(listRes.data.customers[0].blockedReason, 'Не забрал заказ');
 
+      now = new Date(now.getTime() + 16 * 60_000);
       const whileBlocked = await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
         token: custToken,
         body: makeOrderBody('blocked-1', 1),
       });
       assert.equal(whileBlocked.status, 403);
-      assert.match(whileBlocked.data.error, /заблокирован/i);
+      assert.match(whileBlocked.data.error, /Ваш аккаунт заблокирован для оформления заказов/i);
 
       // Admin unblocks customer -> order passes again
       const unblockRes = await reqJson(srv.baseUrl, '/api/admin/customers/telegram/702/block', {
@@ -636,10 +665,17 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
         stockAfterReady,
       );
 
-      // Cancel with explicit reason includes reason in DB + customer notification
+      // Cancel with explicit reason includes reason in DB + customer notification (separate customer id=706 to avoid 15m cooldown)
+      const cust2Auth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 706, first_name: 'Анна' }),
+        },
+      });
       const ord2 = await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
-        token: custAuth.data.token,
+        token: cust2Auth.data.token,
         body: {
           phone: '89991110022',
           fulfillment: 'pickup',
@@ -648,6 +684,7 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
           items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
         },
       });
+      assert.equal(ord2.status, 201);
       srv.tgCalls.length = 0;
       const cancelled = await reqJson(srv.baseUrl, `/api/kitchen/orders/${ord2.data.order.id}/cancel`, {
         method: 'POST',
@@ -657,7 +694,7 @@ describe('Production Hardening Stage 2 — Pause, Limits, Blacklist, Watchdog, A
       assert.equal(cancelled.status, 200);
       assert.equal(cancelled.data.order.cancelReason, 'Закончились ингредиенты');
       await srv.runtime.notifications.drain(3000);
-      assert.ok(srv.tgCalls.some((c) => c.body?.chat_id === '705' && /Закончились ингредиенты/.test(c.body?.text || '')));
+      assert.ok(srv.tgCalls.some((c) => c.body?.chat_id === '706' && /Закончились ингредиенты/.test(c.body?.text || '')));
 
       // Revoking staff role pushes immediate downgrade event via WS
       await reqJson(srv.baseUrl, '/api/admin/staff/telegram/704', {

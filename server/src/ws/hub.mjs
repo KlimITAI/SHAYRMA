@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import { WebSocketServer } from 'ws';
 import { verifySessionToken } from '../auth/session.mjs';
+import { extractCookieToken } from '../middleware/auth.mjs';
 
 /**
  * Real-time WebSocket hub with per-user and staff-only room isolation plus proxy keepalive ping/pong.
@@ -16,13 +18,18 @@ export function createWsHub({ server, db, config, heartbeatMs = 25000 }) {
   wss.on('connection', async (ws, req) => {
     try {
       const url = new URL(req.url || '/ws', 'http://localhost');
-      const token = url.searchParams.get('token');
+      const token = url.searchParams.get('token') || extractCookieToken(req);
       let authUser = null;
 
       if (token) {
         try {
           const parsed = verifySessionToken(token, config.sessionSecret);
-          authUser = await db.getUserById(parsed.userId);
+          if (parsed.tokenId && typeof db.getActiveAuthSession === 'function') {
+            const active = await db.getActiveAuthSession(parsed.tokenId);
+            authUser = active?.user || null;
+          } else {
+            authUser = await db.getUserById(parsed.userId);
+          }
         } catch {
           authUser = null;
         }

@@ -126,6 +126,20 @@ export async function createServerApp({
   if (!writeCheck.ok) {
     console.error(`CRITICAL: Data directory "${dataDir}" is not writable: ${writeCheck.error}`);
   }
+  if (
+    process.platform !== 'win32' &&
+    fs.existsSync('/data') &&
+    String(config.databaseUrl || '').startsWith('file:') &&
+    !String(config.databaseUrl).startsWith('file::memory:')
+  ) {
+    const resolvedDbFile = path.resolve(String(config.databaseUrl).replace(/^file:/i, ''));
+    const resolvedDataRoot = path.resolve('/data');
+    if (resolvedDbFile !== resolvedDataRoot && !resolvedDbFile.startsWith(`${resolvedDataRoot}${path.sep}`)) {
+      console.error(
+        `CRITICAL: SQLite database "${resolvedDbFile}" is outside persistent mount "/data" — data may be lost across restarts!`,
+      );
+    }
+  }
 
   const versionResolver = createVersionResolver({ frontendDistDir, config, fetchFn });
   const buildInfo = versionResolver.readLocalBuildInfo();
@@ -201,6 +215,7 @@ export async function createServerApp({
     hub,
     maxBotContext,
     fetchFn,
+    nowFn,
   });
 
   if (startupCheck.anomalyDetected) {
@@ -320,6 +335,9 @@ export async function createServerApp({
       err?.statusCode ||
       err?.status ||
       (err?.type === 'entity.parse.failed' ? 400 : 400);
+    if (err?.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(err.retryAfterSeconds));
+    }
     if (status >= 500 && blackBox) {
       blackBox.logError('HTTP_500', err);
     }

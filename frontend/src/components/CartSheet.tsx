@@ -36,6 +36,8 @@ interface CartSheetProps {
   settings?: ShopSettings | null;
   authUser?: AuthUser | null;
   onSubmitOrder: () => Promise<void>;
+  onRequireAuth?: () => void;
+  onLogout?: () => void;
   onClose: () => void;
   onBrowseMenu: () => void;
 }
@@ -48,6 +50,8 @@ export function CartSheet({
   settings = null,
   authUser = null,
   onSubmitOrder,
+  onRequireAuth,
+  onLogout,
   onClose,
   onBrowseMenu,
 }: CartSheetProps) {
@@ -60,6 +64,8 @@ export function CartSheet({
       settings={settings}
       authUser={authUser}
       onSubmitOrder={onSubmitOrder}
+      onRequireAuth={onRequireAuth}
+      onLogout={onLogout}
       onClose={onClose}
       onBrowseMenu={onBrowseMenu}
     />
@@ -73,6 +79,8 @@ function CartSheetBody({
   settings,
   authUser,
   onSubmitOrder,
+  onRequireAuth,
+  onLogout,
   onClose,
   onBrowseMenu,
 }: {
@@ -82,6 +90,8 @@ function CartSheetBody({
   settings: ShopSettings | null;
   authUser: AuthUser | null;
   onSubmitOrder: () => Promise<void>;
+  onRequireAuth?: () => void;
+  onLogout?: () => void;
   onClose: () => void;
   onBrowseMenu: () => void;
 }) {
@@ -108,13 +118,16 @@ function CartSheetBody({
   const getDrinkQty = (drinkId: string) =>
     state.drinkLines.find((line) => line.drink.id === drinkId)?.quantity ?? 0;
 
+  const isVerifiedCustomer = Boolean(
+    authUser && (authUser.platform === 'telegram' || authUser.platform === 'max'),
+  );
   const effectivePlatform = authUser?.platform || platform;
   const isPhoneRequired = effectivePlatform === 'web';
   const isBlockedProfile = Boolean(authUser?.isBlocked);
   const isAcceptingOnline =
     (schedule ? schedule.isAcceptingOnlineOrders : true) && !pauseState.paused && !isBlockedProfile;
   const blockedMessage = isBlockedProfile
-    ? `Ваш профиль заблокирован${authUser?.blockedReason ? `: ${authUser.blockedReason}` : ''}`
+    ? `Ваш аккаунт заблокирован для оформления заказов${authUser?.blockedReason ? ` (${authUser.blockedReason})` : ''}`
     : pauseState.paused
       ? pauseState.bannerText
       : schedule?.blockedReason;
@@ -125,6 +138,12 @@ function CartSheetBody({
     if (!isAcceptingOnline) {
       haptic.error();
       setSubmitError(blockedMessage || 'Онлайн-заказы сейчас закрыты');
+      return;
+    }
+
+    if (!isVerifiedCustomer && onRequireAuth) {
+      haptic.tapLight();
+      onRequireAuth();
       return;
     }
 
@@ -229,6 +248,48 @@ function CartSheetBody({
           </div>
         ) : (
           <div className="no-scrollbar flex-1 space-y-5 overflow-y-auto px-4 pt-4">
+            {/* Auth status notice inside CartSheet */}
+            {isVerifiedCustomer && authUser ? (
+              <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#141210] px-3.5 py-2 text-[12px] text-[#B9B0A4]">
+                <span className="truncate">
+                  Аккаунт:{' '}
+                  <strong className="text-[#E5DDD2]">
+                    {authUser.platform === 'telegram' ? 'Telegram' : 'MAX'} ·{' '}
+                    {authUser.savedName || authUser.firstName}
+                  </strong>
+                  {authUser.username ? ` (@${authUser.username})` : ''}
+                </span>
+                {onLogout ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      haptic.tapLight();
+                      onLogout();
+                    }}
+                    className="shrink-0 cursor-pointer font-semibold text-[#E5A93C] hover:underline"
+                  >
+                    Сменить
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E5A93C]/35 bg-[#E5A93C]/10 px-3.5 py-2.5 text-[12px] text-[#E5DDD2]">
+                <span>Перед отправкой заказа подтвердите вход через Telegram или MAX</span>
+                {onRequireAuth ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      haptic.tapLight();
+                      onRequireAuth();
+                    }}
+                    className="shrink-0 cursor-pointer rounded-lg bg-[#E5A93C] px-2.5 py-1 text-[11.5px] font-extrabold text-[#121110]"
+                  >
+                    Войти
+                  </button>
+                ) : null}
+              </div>
+            )}
+
             {/* Selected shawarma items */}
             {state.shawarmaLines.length > 0 ? (
               <div className="space-y-2.5">
@@ -635,7 +696,11 @@ function CartSheetBody({
                 onClick={handleConfirm}
                 className="flex min-h-[50px] w-full cursor-pointer items-center justify-center rounded-xl bg-[#C8232C] px-5 py-3 text-[15px] font-bold text-white shadow-lg shadow-[#C8232C]/25 transition-colors hover:bg-[#DA2B35] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {isSubmitting ? 'Отправляем заказ...' : 'Подтвердить заказ'}
+                {isSubmitting
+                  ? 'Отправляем заказ...'
+                  : !isVerifiedCustomer
+                    ? 'Оформить заказ'
+                    : 'Подтвердить заказ'}
               </button>
             </div>
           </div>

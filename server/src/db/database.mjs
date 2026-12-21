@@ -105,6 +105,7 @@ function mapOrderRow(row) {
     platform: row.platform,
     platformUserId: row.platform_user_id,
     customerName: row.customer_name || '',
+    customerUsername: row.customer_username || '',
     phone: row.phone || '',
     fulfillment: row.fulfillment,
     paymentMethod: normalizePaymentMethod(row.payment_method),
@@ -689,6 +690,422 @@ export async function createDatabase({
     async getUserById(userId) {
       const row = await sql.get(`SELECT * FROM users WHERE id = ?`, [userId]);
       return row ? mapUserRow(row) : null;
+    },
+
+    async getUserByPlatformId(platform, platformUserId) {
+      const normPlatform = String(platform || '').trim().toLowerCase();
+      const normId = String(platformUserId || '').trim();
+      if (!normPlatform || !normId) return null;
+      const row = await sql.get(
+        `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
+        [normPlatform, normId],
+      );
+      return row ? mapUserRow(row) : null;
+    },
+
+    async createAuthChallenge({ platform = '', now = nowFn() } = {}) {
+      const nowMs = now.getTime();
+      const ts = now.toISOString();
+      const expiresAt = new Date(nowMs + 15 * 60_000).toISOString();
+      const challengeId = crypto.randomBytes(8).toString('hex');
+      await sql.run(`DELETE FROM auth_challenges WHERE expires_at < ?`, [ts]);
+      await sql.run(
+        `INSERT INTO auth_challenges (challenge_id, platform, failed_attempts, blocked_until, expires_at, created_at)
+         VALUES (?, ?, 0, NULL, ?, ?)`,
+        [challengeId, String(platform || '').toLowerCase(), expiresAt, ts],
+      );
+      return { challengeId, expiresAt };
+    },
+
+    async issueLoginCode({
+      platform,
+      platformUserId,
+      username = '',
+      firstName = '',
+      challengeId = null,
+      now = nowFn(),
+    }) {
+      const normPlatform = String(platform || '').trim().toLowerCase();
+      const normId = String(platformUserId || '').trim();
+      if ((normPlatform !== 'telegram' && normPlatform !== 'max') || !normId) {
+        return { ok: false, error: 'Неверная платформа или ID пользователя' };
+      }
+
+      const nowMs = now.getTime();
+      const ts = now.toISOString();
+      const cleanChallengeId = String(challengeId || '').trim().slice(0, 64) || null;
+      const expiresAt = new Date(nowMs + 5 * 60_000).toISOString();
+
+      return sql.transaction(async (tx) => {
+        const latest = await tx.get(
+          `SELECT id, created_at FROM auth_codes
+           WHERE platform = ? AND platform_user_id = ?
+           ORDER BY created_at DESC, id DESC LIMIT 1`,
+          [normPlatform, normId],
+        );
+        if (latest) {
+          const elapsedMs = nowMs - Date.parse(latest.created_at);
+          if (Number.isFinite(elapsedMs) && elapsedMs < 30_000) {
+            const retryAfterSeconds = Math.max(1, Math.ceil((30_000 - elapsedMs) / 1000));
+            return {
+              ok: false,
+              retryAfterSeconds,
+              error: `Запрашивать новый код можно не чаще 1 раза в 30 секунд. Подождите ещё ${retryAfterSeconds} сек.`,
+            };
+          }
+        }
+
+        // Check cooldown before invalidating old codes so a rate-limited request preserves the active code.
+        await tx.run(
+          `UPDATE auth_codes
+           SET invalidated_at = ?
+           WHERE platform = ? AND platform_user_id = ? AND used_at IS NULL AND invalidated_at IS NULL`,
+          [ts, normPlatform, normId],
+        );
+
+        let generatedCode = '';
+        for (let attempt = 0; attempt < 25; attempt += 1) {
+          const candidate = String(crypto.randomInt(0, 10_000)).padStart(4, '0');
+          const conflict = await tx.get(
+            `SELECT id FROM auth_codes
+             WHERE platform = ? AND code = ? AND used_at IS NULL AND invalidated_at IS NULL AND expires_at > ?`,
+            [normPlatform, candidate, ts],
+          );
+          if (!conflict) {
+            generatedCode = candidate;
+            break;
+          }
+        }
+        if (!generatedCode) {
+          generatedCode = String(crypto.randomInt(0, 10_000)).padStart(4, '0');
+        }
+
+        await tx.run(
+          `INSERT INTO auth_codes (
+            code, challenge_id, platform, platform_user_id, username, first_name,
+            attempts, max_attempts, used_at, invalidated_at, expires_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 0, 5, NULL, NULL, ?, ?)`,
+          [
+            generatedCode,
+            cleanChallengeId,
+            normPlatform,
+            normId,
+            String(username || '').trim().slice(0, 80),
+            String(firstName || 'Гость').trim().slice(0, 80) || 'Гость',
+            expiresAt,
+            ts,
+          ],
+        );
+
+        return {
+          ok: true,
+          code: generatedCode,
+          expiresAt,
+          ttlSeconds: 300,
+        };
+      });
+    },
+
+    async verifyAndConsumeLoginCode({
+      platform,
+      code,
+      challengeId = '',
+      platformUserId = '',
+      now = nowFn(),
+    }) {
+      const normPlatform = String(platform || '').trim().toLowerCase();
+      const cleanCode = String(code || '').replace(/\D/g, '');
+      const cleanChallengeId = String(challengeId || '').trim().slice(0, 64);
+      const explicitUid = String(platformUserId || '').trim();
+
+      if (normPlatform !== 'telegram' && normPlatform !== 'max') {
+        return { ok: false, statusCode: 400, error: 'Выберите платформу Telegram или MAX' };
+      }
+      if (!/^\d{4}$/.test(cleanCode)) {
+        return { ok: false, statusCode: 400, error: 'Введите ровно 4 цифры кода из бота' };
+      }
+
+      const nowMs = now.getTime();
+      const ts = now.toISOString();
+
+      return sql.transaction(async (tx) => {
+        if (cleanChallengeId) {
+          const ch = await tx.get(`SELECT * FROM auth_challenges WHERE challenge_id = ?`, [
+            cleanChallengeId,
+          ]);
+          if (ch && Number(ch.failed_attempts || 0) >= 5) {
+            await tx.run(
+              `UPDATE auth_codes
+               SET invalidated_at = ?
+               WHERE challenge_id = ? AND used_at IS NULL AND invalidated_at IS NULL`,
+              [ts, cleanChallengeId],
+            );
+            return {
+              ok: false,
+              statusCode: 429,
+              error: 'Исчерпано 5 неверных попыток. Запросите новый код в боте.',
+            };
+          }
+        }
+
+        const matched = explicitUid
+          ? await tx.get(
+              `SELECT * FROM auth_codes
+               WHERE platform = ? AND platform_user_id = ? AND code = ?
+                 AND used_at IS NULL AND invalidated_at IS NULL
+               ORDER BY id DESC LIMIT 1`,
+              [normPlatform, explicitUid, cleanCode],
+            )
+          : await tx.get(
+              `SELECT * FROM auth_codes
+               WHERE platform = ? AND code = ?
+                 AND used_at IS NULL AND invalidated_at IS NULL
+               ORDER BY CASE WHEN ? <> '' AND challenge_id = ? THEN 0 ELSE 1 END, id DESC
+               LIMIT 1`,
+              [normPlatform, cleanCode, cleanChallengeId, cleanChallengeId],
+            );
+
+        if (matched && matched.expires_at > ts && Number(matched.attempts || 0) < Number(matched.max_attempts || 5)) {
+          await tx.run(`UPDATE auth_codes SET used_at = ? WHERE id = ?`, [ts, matched.id]);
+          await tx.run(
+            `UPDATE auth_codes
+             SET invalidated_at = ?
+             WHERE platform = ? AND platform_user_id = ? AND id <> ?
+               AND used_at IS NULL AND invalidated_at IS NULL`,
+            [ts, normPlatform, matched.platform_user_id, matched.id],
+          );
+
+          const existingUser = await tx.get(
+            `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
+            [normPlatform, matched.platform_user_id],
+          );
+          const linkCol = normPlatform === 'telegram' ? 'linked_telegram_id' : 'linked_max_id';
+          const linkedStaffRow = await tx.get(
+            `SELECT * FROM users WHERE ${linkCol} = ? AND role IN ('cook', 'admin')
+             ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`,
+            [matched.platform_user_id],
+          );
+          const resolvedUsername = matched.username || existingUser?.username || '';
+          let resolvedRole = isSuperAdminId(adminIds, normPlatform, matched.platform_user_id, resolvedUsername)
+            ? 'admin'
+            : existingUser?.role || 'guest';
+          if (resolvedRole === 'guest' && linkedStaffRow) {
+            resolvedRole = linkedStaffRow.role === 'admin' ? 'admin' : 'cook';
+          }
+          const nextLinkedTg =
+            existingUser?.linked_telegram_id ||
+            (normPlatform === 'max' && linkedStaffRow?.platform === 'telegram'
+              ? linkedStaffRow.platform_user_id
+              : '');
+          const nextLinkedMax =
+            existingUser?.linked_max_id ||
+            (normPlatform === 'telegram' && linkedStaffRow?.platform === 'max'
+              ? linkedStaffRow.platform_user_id
+              : '');
+
+          if (existingUser) {
+            await tx.run(
+              `UPDATE users
+               SET first_name = ?, username = ?, role = ?, linked_telegram_id = ?, linked_max_id = ?, updated_at = ?
+               WHERE id = ?`,
+              [
+                matched.first_name || existingUser.first_name,
+                resolvedUsername,
+                resolvedRole,
+                nextLinkedTg,
+                nextLinkedMax,
+                ts,
+                existingUser.id,
+              ],
+            );
+          } else {
+            await tx.run(
+              `INSERT INTO users (platform, platform_user_id, linked_telegram_id, linked_max_id, username, first_name, phone, role, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
+              [
+                normPlatform,
+                matched.platform_user_id,
+                nextLinkedTg,
+                nextLinkedMax,
+                resolvedUsername,
+                matched.first_name || 'Гость',
+                resolvedRole,
+                ts,
+                ts,
+              ],
+            );
+          }
+
+          const userRow = await tx.get(
+            `SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`,
+            [normPlatform, matched.platform_user_id],
+          );
+          return { ok: true, user: mapUserRow(userRow) };
+        }
+
+        if (matched && matched.expires_at <= ts) {
+          await tx.run(`UPDATE auth_codes SET invalidated_at = ? WHERE id = ?`, [ts, matched.id]);
+          return {
+            ok: false,
+            statusCode: 401,
+            expired: true,
+            error: 'Срок действия кода (5 минут) истёк. Запросите новый код в боте.',
+          };
+        }
+
+        let maxAttemptsHit = false;
+        let remainingAttempts = 5;
+
+        const targetCodes = explicitUid
+          ? await tx.all(
+              `SELECT * FROM auth_codes
+               WHERE platform = ? AND platform_user_id = ? AND used_at IS NULL AND invalidated_at IS NULL`,
+              [normPlatform, explicitUid],
+            )
+          : cleanChallengeId
+            ? await tx.all(
+                `SELECT * FROM auth_codes
+                 WHERE platform = ? AND challenge_id = ? AND used_at IS NULL AND invalidated_at IS NULL`,
+                [normPlatform, cleanChallengeId],
+              )
+            : [];
+
+        for (const row of targetCodes) {
+          const nextAttempts = Number(row.attempts || 0) + 1;
+          const cap = Number(row.max_attempts || 5);
+          if (nextAttempts >= cap) {
+            maxAttemptsHit = true;
+            remainingAttempts = 0;
+            await tx.run(
+              `UPDATE auth_codes SET attempts = ?, invalidated_at = ? WHERE id = ?`,
+              [nextAttempts, ts, row.id],
+            );
+          } else {
+            remainingAttempts = Math.min(remainingAttempts, cap - nextAttempts);
+            await tx.run(`UPDATE auth_codes SET attempts = ? WHERE id = ?`, [nextAttempts, row.id]);
+          }
+        }
+
+        if (cleanChallengeId) {
+          const ch = await tx.get(`SELECT * FROM auth_challenges WHERE challenge_id = ?`, [cleanChallengeId]);
+          const nextChAttempts = Number(ch?.failed_attempts || 0) + 1;
+          if (ch) {
+            await tx.run(`UPDATE auth_challenges SET failed_attempts = ? WHERE challenge_id = ?`, [
+              nextChAttempts,
+              cleanChallengeId,
+            ]);
+          } else {
+            await tx.run(
+              `INSERT INTO auth_challenges (challenge_id, platform, failed_attempts, blocked_until, expires_at, created_at)
+               VALUES (?, ?, ?, NULL, ?, ?)`,
+              [cleanChallengeId, normPlatform, nextChAttempts, new Date(nowMs + 15 * 60_000).toISOString(), ts],
+            );
+          }
+          if (nextChAttempts >= 5) {
+            maxAttemptsHit = true;
+            remainingAttempts = 0;
+            await tx.run(
+              `UPDATE auth_codes
+               SET invalidated_at = ?
+               WHERE challenge_id = ? AND used_at IS NULL AND invalidated_at IS NULL`,
+              [ts, cleanChallengeId],
+            );
+          } else {
+            remainingAttempts = Math.min(remainingAttempts, 5 - nextChAttempts);
+          }
+        }
+
+        return {
+          ok: false,
+          statusCode: maxAttemptsHit ? 429 : 401,
+          exhausted: maxAttemptsHit,
+          remainingAttempts,
+          error: maxAttemptsHit
+            ? 'Превышено 5 неверных попыток — код сгорел. Запросите новый код в боте.'
+            : targetCodes.length > 0 || cleanChallengeId
+              ? `Неверный код. Осталось попыток: ${remainingAttempts}`
+              : 'Код не найден, устарел или уже использован. Запросите новый код в боте.',
+        };
+      });
+    },
+
+    async createAuthSession({
+      userId,
+      platform,
+      platformUserId,
+      username = '',
+      firstName = '',
+      ttlSeconds = 30 * 86_400,
+      now = nowFn(),
+    }) {
+      const tokenId = crypto.randomUUID();
+      const ts = now.toISOString();
+      const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
+      await sql.run(
+        `INSERT INTO auth_sessions (
+          token_id, user_id, platform, platform_user_id, username, first_name,
+          expires_at, revoked_at, created_at, last_seen_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        [
+          tokenId,
+          Number(userId),
+          String(platform || '').toLowerCase(),
+          String(platformUserId || ''),
+          String(username || '').slice(0, 80),
+          String(firstName || 'Гость').slice(0, 80),
+          expiresAt,
+          ts,
+          ts,
+        ],
+      );
+      return { tokenId, expiresAt };
+    },
+
+    async getActiveAuthSession(tokenId, now = nowFn()) {
+      const cleanId = String(tokenId || '').trim();
+      if (!cleanId) return null;
+      const row = await sql.get(
+        `SELECT s.*, u.id AS u_id, u.platform AS u_platform, u.platform_user_id AS u_platform_user_id,
+                u.linked_telegram_id, u.linked_max_id, u.username AS u_username, u.first_name AS u_first_name,
+                u.saved_name, u.phone, u.role, u.is_blocked, u.blocked_reason, u.blocked_at,
+                u.created_at AS u_created_at, u.updated_at AS u_updated_at
+         FROM auth_sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token_id = ? AND s.revoked_at IS NULL AND s.expires_at > ?`,
+        [cleanId, now.toISOString()],
+      );
+      if (!row) return null;
+      return {
+        tokenId: row.token_id,
+        expiresAt: row.expires_at,
+        user: mapUserRow({
+          id: row.u_id,
+          platform: row.u_platform,
+          platform_user_id: row.u_platform_user_id,
+          linked_telegram_id: row.linked_telegram_id,
+          linked_max_id: row.linked_max_id,
+          username: row.u_username,
+          first_name: row.u_first_name,
+          saved_name: row.saved_name,
+          phone: row.phone,
+          role: row.role,
+          is_blocked: row.is_blocked,
+          blocked_reason: row.blocked_reason,
+          blocked_at: row.blocked_at,
+          created_at: row.u_created_at,
+          updated_at: row.u_updated_at,
+        }),
+      };
+    },
+
+    async revokeAuthSession(tokenId, now = nowFn()) {
+      const cleanId = String(tokenId || '').trim();
+      if (!cleanId) return false;
+      const res = await sql.run(
+        `UPDATE auth_sessions SET revoked_at = ? WHERE token_id = ? AND revoked_at IS NULL`,
+        [now.toISOString(), cleanId],
+      );
+      return Number(res?.changes || 0) > 0;
     },
 
     async listStaffRecipients() {
@@ -1435,6 +1852,7 @@ export async function createDatabase({
       platformUserId,
       userId = null,
       customerName = '',
+      customerUsername = '',
       phone = '',
       fulfillment = 'pickup',
       paymentMethod = 'cash',
@@ -1466,30 +1884,69 @@ export async function createDatabase({
           }
         }
 
+        const normOrderPlatform = String(platform || '').toLowerCase();
+        const normOrderUserId = String(platformUserId || '');
+        const orderUserRow = userId
+          ? await tx.get(`SELECT * FROM users WHERE id = ?`, [userId])
+          : await tx.get(`SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`, [
+              normOrderPlatform,
+              normOrderUserId,
+            ]);
+
         if (source !== 'window' && !skipCustomerGuards) {
-          const userRow = userId
-            ? await tx.get(`SELECT * FROM users WHERE id = ?`, [userId])
-            : await tx.get(`SELECT * FROM users WHERE platform = ? AND platform_user_id = ?`, [
-                String(platform || '').toLowerCase(),
-                String(platformUserId || ''),
-              ]);
-          if (userRow && userRow.is_blocked) {
-            const reasonSuffix = userRow.blocked_reason ? `: ${userRow.blocked_reason}` : '. Свяжитесь с точкой для уточнения.';
-            const err = new Error(`Ваш профиль заблокирован${reasonSuffix}`);
+          if (orderUserRow && orderUserRow.is_blocked) {
+            const reasonSuffix = orderUserRow.blocked_reason ? ` (${orderUserRow.blocked_reason})` : '';
+            const err = new Error(`Ваш аккаунт заблокирован для оформления заказов${reasonSuffix}`);
             err.statusCode = 403;
             throw err;
           }
 
-          const activeCountRow = await tx.get(
-            `SELECT COUNT(*) AS cnt FROM orders
-             WHERE platform = ? AND platform_user_id = ? AND source != 'window'
-               AND status IN ('pending', 'preparing', 'ready')`,
-            [String(platform || '').toLowerCase(), String(platformUserId || '')],
-          );
-          if (Number(activeCountRow?.cnt || 0) >= 2) {
-            const err = new Error('У вас уже 2 активных заказа. Дождитесь выдачи, чтобы оформить новый');
-            err.statusCode = 409;
-            throw err;
+          const resolvedCustomerUsername = String(customerUsername || orderUserRow?.username || '');
+          const isAdminExempt =
+            Boolean(
+              orderUserRow &&
+                effectiveRole(
+                  orderUserRow.platform,
+                  orderUserRow.platform_user_id,
+                  orderUserRow.role,
+                  orderUserRow.username || '',
+                ) === 'admin',
+            ) || isSuperAdminId(adminIds, normOrderPlatform, normOrderUserId, resolvedCustomerUsername);
+
+          if (!isAdminExempt) {
+            const activeOrderRow = await tx.get(
+              `SELECT order_number FROM orders
+               WHERE platform = ? AND platform_user_id = ? AND source != 'window'
+                 AND status IN ('pending', 'preparing', 'ready')
+               ORDER BY id DESC LIMIT 1`,
+              [normOrderPlatform, normOrderUserId],
+            );
+            if (activeOrderRow) {
+              const err = new Error(
+                `У вас уже есть активный заказ #${activeOrderRow.order_number}. Дождитесь выдачи, чтобы оформить новый`,
+              );
+              err.statusCode = 409;
+              throw err;
+            }
+
+            const lastOnlineOrder = await tx.get(
+              `SELECT created_at FROM orders
+               WHERE platform = ? AND platform_user_id = ? AND source != 'window'
+               ORDER BY created_at DESC, id DESC LIMIT 1`,
+              [normOrderPlatform, normOrderUserId],
+            );
+            if (lastOnlineOrder?.created_at) {
+              const elapsedMs = nowFn().getTime() - Date.parse(lastOnlineOrder.created_at);
+              if (Number.isFinite(elapsedMs) && elapsedMs < 15 * 60_000) {
+                const remainingMinutes = Math.max(1, Math.ceil((15 * 60_000 - elapsedMs) / 60_000));
+                const err = new Error(
+                  `Оформлять заказ можно не чаще 1 раза в 15 минут. Подождите ещё ${remainingMinutes} мин.`,
+                );
+                err.statusCode = 429;
+                err.retryAfterSeconds = Math.max(1, Math.ceil((15 * 60_000 - elapsedMs) / 1000));
+                throw err;
+              }
+            }
           }
         }
 
@@ -1663,15 +2120,19 @@ export async function createDatabase({
         const estimatedReadyAt = new Date(nowFn().getTime() + safeWait * 60_000).toISOString();
         const normPayment = normalizePaymentMethod(paymentMethod);
         const cleanCustomerName = String(customerName || '').trim().slice(0, 80);
+        const cleanCustomerUsername = String(customerUsername || orderUserRow?.username || '')
+          .trim()
+          .replace(/^@+/, '')
+          .slice(0, 80);
         const cleanPhone = String(phone || '').trim().slice(0, 40);
 
         const inserted = await tx.run(
           `INSERT INTO orders (
             order_number, source, status, user_id, platform, platform_user_id,
-            customer_name, phone, fulfillment, payment_method, requested_wait_minutes, extra_delay_minutes,
+            customer_name, customer_username, phone, fulfillment, payment_method, requested_wait_minutes, extra_delay_minutes,
             estimated_ready_at, comment, total_price_rub, cost_total_kopeks, idempotency_key, shift_id,
             items_json, inventory_deducted, staff_notifications_json, shift_date, created_at
-          ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?)
+          ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?)
           ${sql.dialect === 'postgres' ? 'RETURNING id' : ''}`,
           [
             orderNumber,
@@ -1680,6 +2141,7 @@ export async function createDatabase({
             platform,
             String(platformUserId),
             cleanCustomerName,
+            cleanCustomerUsername,
             cleanPhone,
             fulfillment === 'dine_in' ? 'dine_in' : 'pickup',
             normPayment,

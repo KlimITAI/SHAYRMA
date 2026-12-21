@@ -141,12 +141,51 @@ export function buildSchemaStatements(dialect) {
       used_by_user_id INTEGER,
       created_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS auth_challenges (
+      challenge_id TEXT PRIMARY KEY,
+      platform TEXT,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      blocked_until TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS auth_codes (
+      id ${autoId},
+      code TEXT NOT NULL,
+      challenge_id TEXT,
+      platform TEXT NOT NULL,
+      platform_user_id TEXT NOT NULL,
+      username TEXT,
+      first_name TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      used_at TEXT,
+      invalidated_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS auth_sessions (
+      id ${autoId},
+      token_id TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL,
+      platform TEXT NOT NULL,
+      platform_user_id TEXT NOT NULL,
+      username TEXT,
+      first_name TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      revoked_at TEXT,
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL
+    )`,
     `CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders (status, created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_platform_user ON orders (platform, platform_user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_movements_shift ON inventory_movements (shift_date, ingredient_id)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_shift_status ON orders (shift_date, status)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders (user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_codes_user ON auth_codes (platform, platform_user_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_codes_lookup ON auth_codes (platform, code, used_at, invalidated_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions (user_id, revoked_at)`,
   ];
 }
 
@@ -170,6 +209,7 @@ const ORDER_MIGRATION_COLUMNS = [
   ['auto_closed', 'INTEGER NOT NULL DEFAULT 0'],
   ['issued_at', 'TEXT'],
   ['cancel_reason', 'TEXT'],
+  ['customer_username', 'TEXT'],
 ];
 
 const USER_MIGRATION_COLUMNS = [
@@ -231,8 +271,12 @@ export async function ensureSchemaMigrations(sql, { beforeMigrate = null } = {})
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency ON orders (idempotency_key)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_shift_id ON orders (shift_id)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_status_ready ON orders (status, ready_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_orders_platform_created ON orders (platform, platform_user_id, created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_users_linked_tg ON users (linked_telegram_id)`,
     `CREATE INDEX IF NOT EXISTS idx_users_linked_max ON users (linked_max_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_codes_user ON auth_codes (platform, platform_user_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_codes_lookup ON auth_codes (platform, code, used_at, invalidated_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions (user_id, revoked_at)`,
   ];
   for (const idxSql of postMigrationIndexes) {
     await sql.exec(idxSql);

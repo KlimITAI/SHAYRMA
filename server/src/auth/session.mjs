@@ -7,6 +7,7 @@ export function signSessionToken(payload, secret, ttlSeconds = DEFAULT_TTL_SECON
     userId: payload.userId,
     platform: payload.platform,
     platformUserId: String(payload.platformUserId),
+    ...(payload.tokenId ? { tokenId: String(payload.tokenId) } : {}),
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
   const body = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');

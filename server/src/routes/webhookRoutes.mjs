@@ -76,6 +76,7 @@ export function createBotUpdateHandler({
   hub = null,
   maxBotContext = null,
   fetchFn = globalThis.fetch,
+  nowFn = () => new Date(),
 }) {
   const fallbackVersionTag = String(config?.buildTimestamp || Date.now());
   const dedup = createWebhookDeduplicator();
@@ -188,6 +189,35 @@ export function createBotUpdateHandler({
     }
 
     try {
+      if (action === 'toggle_block') {
+        if (staffUser.role !== 'admin') {
+          return { ok: false, reason: 'Блокировать клиентов может только владелец' };
+        }
+        const targetOrder = await db.getOrderById(orderId);
+        if (!targetOrder || targetOrder.source === 'window' || !targetOrder.platform || !targetOrder.platformUserId) {
+          return { ok: false, reason: 'У этого заказа нет аккаунта клиента' };
+        }
+        const existingCustomer = await db.getUserByPlatformId?.(
+          targetOrder.platform,
+          targetOrder.platformUserId,
+        );
+        const nextBlocked = !Boolean(existingCustomer?.isBlocked);
+        const updatedUser = await db.setCustomerBlocked({
+          platform: targetOrder.platform,
+          platformUserId: targetOrder.platformUserId,
+          blocked: nextBlocked,
+          reason: nextBlocked ? `Блокировка из заказа #${targetOrder.orderNumber}` : '',
+        });
+        hub?.syncUserSession?.(updatedUser);
+        hub?.broadcastToStaff?.('user:updated', { user: updatedUser });
+        if (notifications?.syncStaffOrderMessages) {
+          await notifications.syncStaffOrderMessages(targetOrder);
+        }
+        return {
+          ok: true,
+          message: nextBlocked ? 'Клиент заблокирован' : 'Клиент разблокирован',
+        };
+      }
       if (action === 'accept') await orderService.acceptOrder(orderId);
       else if (action === 'delay') await orderService.delayOrder(orderId, 15);
       else if (action === 'ready') await orderService.markOrderReady(orderId);
@@ -200,10 +230,51 @@ export function createBotUpdateHandler({
   }
 
   async function handleTextCommand({ platform, platformUserId, firstName, username, text }) {
-    const { command, arg } = parseBotCommand(text);
+    const cleanText = String(text || '').trim();
+    const { command, arg } = parseBotCommand(cleanText);
+
+    const isOtpRequest =
+      command === '/code' ||
+      command === '/login' ||
+      command === '/auth' ||
+      /^(код|войти|получить\s+код)$/i.test(cleanText) ||
+      (command === '/start' && /^auth(?:_.+)?$/i.test(arg));
+
+    if (isOtpRequest && typeof db.issueLoginCode === 'function') {
+      const challengeId = arg.toLowerCase().startsWith('auth_') ? arg.slice(5).trim() : '';
+      const issued = await db.issueLoginCode({
+        platform,
+        platformUserId,
+        username,
+        firstName,
+        challengeId,
+        now: nowFn(),
+      });
+      if (!issued.ok) {
+        return { text: issued.error, stopWelcome: true };
+      }
+      if (platform === 'telegram') {
+        return {
+          text:
+            `🔐 Ваш код для входа на сайт «Любо-Шаурма»: <b><code>${issued.code}</code></b>\n\n` +
+            `Код одноразовый и действует 5 минут. Не передавайте его никому.`,
+          parseMode: 'HTML',
+          stopWelcome: true,
+        };
+      }
+      return {
+        text:
+          `🔐 Ваш код для входа на сайт «Любо-Шаурма»: ${issued.code}\n\n` +
+          `Код одноразовый и действует 5 минут. Не передавайте его никому.`,
+        stopWelcome: true,
+      };
+    }
 
     if (command === '/id' || command === 'id') {
-      return `Ваш ID для «Любо-Шаурма» (${platform}): ${platformUserId}\nСкопируйте и вставьте в админку или используйте код привязки /link КОД.`;
+      return {
+        text: `Ваш ID для «Любо-Шаурма» (${platform}): ${platformUserId}\nСкопируйте и вставьте в админку или используйте код привязки /link КОД.`,
+        stopWelcome: true,
+      };
     }
 
     const linkCode =
@@ -222,13 +293,16 @@ export function createBotUpdateHandler({
         username,
       });
       if (!res.ok) {
-        return `Не удалось привязать профиль: ${res.error}`;
+        return { text: `Не удалось привязать профиль: ${res.error}`, stopWelcome: !command.startsWith('/start') };
       }
       if (hub?.syncUserSession) {
         hub.syncUserSession(res.user);
       }
       const roleLabel = res.user.role === 'admin' ? 'Администратор' : 'Повар';
-      return `Профиль успешно привязан!\nПлатформа: ${platform} (ID ${platformUserId})\nРоль: ${roleLabel}\nУведомления о заказах и сменах теперь будут приходить сюда.`;
+      return {
+        text: `Профиль успешно привязан!\nПлатформа: ${platform} (ID ${platformUserId})\nРоль: ${roleLabel}\nУведомления о заказах и сменах теперь будут приходить сюда.`,
+        stopWelcome: !command.startsWith('/start'),
+      };
     }
 
     return null;
@@ -266,7 +340,7 @@ export function createBotUpdateHandler({
         await sendTelegram('answerCallbackQuery', {
           callback_query_id: cq.id,
           text: result.ok
-            ? 'Готово'
+            ? result.message || 'Готово'
             : result.reason === 'forbidden'
               ? 'Нет прав для управления заказом'
               : result.reason,
@@ -300,9 +374,10 @@ export function createBotUpdateHandler({
         if (commandReply) {
           await sendTelegram('sendMessage', {
             chat_id: update.message.chat.id,
-            text: commandReply,
+            text: commandReply.text,
+            ...(commandReply.parseMode ? { parse_mode: commandReply.parseMode } : {}),
           });
-          if (!String(update.message.text || '').trim().toLowerCase().startsWith('/start')) {
+          if (commandReply.stopWelcome) {
             return;
           }
         }
@@ -327,7 +402,7 @@ export function createBotUpdateHandler({
         if (cb?.callback_id) {
           await sendMax('POST', `/answers?callback_id=${encodeURIComponent(String(cb.callback_id))}`, {
             notification: result.ok
-              ? 'Готово'
+              ? result.message || 'Готово'
               : result.reason === 'forbidden'
                 ? 'Нет прав для управления заказом'
                 : result.reason,
@@ -357,7 +432,11 @@ export function createBotUpdateHandler({
         ? `user_id=${encodeURIComponent(String(target.userId))}`
         : `chat_id=${encodeURIComponent(String(target.chatId))}`;
 
-      const msgText = update.message?.body?.text || '';
+      const msgText =
+        update.message?.body?.text ||
+        (update.update_type === 'bot_started' && typeof update.payload === 'string' && update.payload.trim()
+          ? `/start ${update.payload.trim()}`
+          : '');
       const commandReply = await handleTextCommand({
         platform: 'max',
         platformUserId: userId,
@@ -366,8 +445,8 @@ export function createBotUpdateHandler({
         text: msgText,
       });
       if (commandReply) {
-        await sendMax('POST', `/messages?${query}`, { text: commandReply });
-        if (!String(msgText).trim().toLowerCase().startsWith('/start')) {
+        await sendMax('POST', `/messages?${query}`, { text: commandReply.text });
+        if (commandReply.stopWelcome) {
           return;
         }
       }

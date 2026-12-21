@@ -126,7 +126,7 @@ describe('Shop hours cutoff, messenger routing, and order lifecycle', () => {
         (c) => c.url.includes('user_id=777') && JSON.stringify(c.body).includes('увеличено на 15 мин'),
       );
       assert.ok(maxCustomerDelay);
-      assert.ok(!calls.some((c) => c.url.includes('api.telegram.org') && JSON.stringify(c.body).includes('777')));
+      assert.ok(!calls.some((c) => c.url.includes('api.telegram.org') && String(c.body?.chat_id || '') === '777'));
 
       calls.length = 0;
       await orderService.markOrderReady(maxOrder.id);

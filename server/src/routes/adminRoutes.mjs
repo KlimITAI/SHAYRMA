@@ -384,6 +384,7 @@ export function createAdminRoutes({
     } else {
       hub.sendToUser(user.platform, user.platformUserId, 'user:updated', { user });
     }
+    hub.broadcastToStaff?.('user:updated', { user });
     res.json({ user });
   });
 

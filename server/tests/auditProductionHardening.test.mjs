@@ -238,10 +238,13 @@ describe('Final Production Audit — E2E & Resilience', () => {
       const createdEvents = kdsMessages.filter((m) => m.event === 'order:created');
       assert.equal(createdEvents.length, 3); // 1 TG (not 2!), 1 MAX, 1 Window
 
-      // Verify HTML escaping, clickable tel: href, and length cap on notifications
+      // Verify HTML escaping, clickable tel: href, client identity, and length cap on notifications
       const longOrder = {
         orderNumber: 99,
         source: 'telegram',
+        platform: 'telegram',
+        platformUserId: '777',
+        customerUsername: 'bad_user',
         status: 'pending',
         fulfillment: 'pickup',
         paymentMethod: 'cash',
@@ -255,6 +258,8 @@ describe('Final Production Audit — E2E & Resilience', () => {
       };
       const htmlMsg = formatStaffOrderMessage(longOrder, 'html');
       assert.match(htmlMsg, /&lt;b&gt;Bad&lt;\/b&gt; &amp; \*User\*/);
+      assert.match(htmlMsg, /@bad_user/);
+      assert.match(htmlMsg, /ID: 777/);
       assert.match(htmlMsg, /<a href="tel:\+79991112233">8 \(999\) 111-22-33<\/a>/);
       assert.doesNotMatch(htmlMsg, /<script>/);
 
@@ -709,10 +714,17 @@ describe('Final Production Audit — E2E & Resilience', () => {
       });
       assert.equal(forceClose.status, 200);
 
-      // Complete another card order & verify report payment breakdown + unclosed previous shift check
+      // Complete another card order (fresh customer to respect 15m per-user cooldown) & verify report payment breakdown + unclosed previous shift check
+      const paidGuestAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 66699, first_name: 'Гость Карта' }),
+        },
+      });
       const paidOrd = await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
-        token: guestAuth.data.token,
+        token: paidGuestAuth.data.token,
         body: {
           phone: '89990001133',
           fulfillment: 'pickup',
@@ -937,9 +949,16 @@ describe('Final Production Audit — E2E & Resilience', () => {
       });
       assert.equal(stopRes.status, 200);
 
+      const stoppedGuestAuth = await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(srv.config.telegramBotToken, { id: 779, first_name: 'Иван 2' }),
+        },
+      });
       const stoppedOrderRes = await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
-        token: guestToken,
+        token: stoppedGuestAuth.data.token,
         body: {
           phone: '89994443322',
           fulfillment: 'pickup',

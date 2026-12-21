@@ -1,9 +1,11 @@
 import type {
   AddonItem,
   AddonRecipeRow,
+  AuthChallengeResponse,
   AuthUser,
   BackendOrder,
   BlackBoxStatusResponse,
+  BotLinks,
   CustomerProfileRow,
   DrinkItem,
   EveningReport,
@@ -180,7 +182,7 @@ export class HttpStatusError extends ApiClientError {
     const kind: ApiErrorKind =
       status === 401 || status === 403
         ? 'auth'
-        : status === 409 || status === 423
+        : status === 409 || status === 423 || status === 429
           ? 'conflict'
           : status >= 500
             ? 'server'
@@ -190,7 +192,7 @@ export class HttpStatusError extends ApiClientError {
     super(message, {
       kind,
       status,
-      retryable: status === 408 || status === 429 || status >= 500,
+      retryable: status === 408 || status >= 500,
       path,
       data,
     });
@@ -283,7 +285,7 @@ async function apiRequest<T>(
       const res = await fetch(`${base}${path}`, {
         cache: 'no-store',
         mode: 'cors',
-        credentials: 'same-origin',
+        credentials: 'include',
         ...options,
         signal: options.signal || controller.signal,
         headers: {
@@ -420,6 +422,7 @@ export interface BootstrapResponse {
   addons: AddonItem[];
   drinks: DrinkItem[];
   me: AuthUser | null;
+  botLinks?: BotLinks;
   version?: string;
   buildTimestamp?: string;
 }
@@ -448,6 +451,38 @@ export const apiClient = {
     );
     setStoredSessionToken(data.token);
     return data;
+  },
+
+  createAuthChallenge: (platform?: 'telegram' | 'max') =>
+    apiRequest<AuthChallengeResponse>('/api/auth/challenge', {
+      method: 'POST',
+      body: JSON.stringify({ ...(platform ? { platform } : {}) }),
+    }),
+
+  verifyAuthCode: async (payload: {
+    platform: 'telegram' | 'max';
+    code: string;
+    challengeId?: string;
+  }) => {
+    const data = await apiRequest<{ token: string; user: AuthUser }>(
+      '/api/auth/code/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      6000,
+      1,
+    );
+    setStoredSessionToken(data.token);
+    return data;
+  },
+
+  logoutSession: async () => {
+    try {
+      await apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }, 4000, 1);
+    } finally {
+      setStoredSessionToken('');
+    }
   },
 
   adminLogin: async (passcode: string) => {

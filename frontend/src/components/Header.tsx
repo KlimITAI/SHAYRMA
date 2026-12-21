@@ -1,6 +1,6 @@
-import { ChevronRight, ClipboardList, Flame, Shield, ShoppingBag, Store } from 'lucide-react';
+import { ChevronRight, ClipboardList, Flame, LogIn, LogOut, Shield, ShoppingBag, Store, UserCheck } from 'lucide-react';
 import logoPopoutImg from '../assets/logo-popout.png';
-import type { ShopSchedule, UserRole } from '../types/menu';
+import type { AuthUser, ShopSchedule, UserRole } from '../types/menu';
 import { haptic } from '../utils/haptics';
 import { getShopScheduleDisplay } from '../utils/menuLogic';
 import { FestiveGarland } from './FestiveGarland';
@@ -12,12 +12,15 @@ interface HeaderProps {
   myOrdersCount: number;
   activeOrdersCount?: number;
   role: UserRole;
+  authUser?: AuthUser | null;
   activeView: ActiveAppView;
   schedule: ShopSchedule | null;
   onSelectView: (view: ActiveAppView) => void;
   onOpenAbout: () => void;
   onOpenCart: () => void;
   onOpenMyOrders: () => void;
+  onOpenAuth?: () => void;
+  onLogout?: () => void;
 }
 
 export function Header({
@@ -25,12 +28,15 @@ export function Header({
   myOrdersCount,
   activeOrdersCount = myOrdersCount,
   role,
+  authUser = null,
   activeView,
   schedule,
   onSelectView,
   onOpenAbout,
   onOpenCart,
   onOpenMyOrders,
+  onOpenAuth,
+  onLogout,
 }: HeaderProps) {
   const canSeeKitchen = role === 'cook' || role === 'admin';
   const canSeeAdmin = role === 'admin';
@@ -38,6 +44,13 @@ export function Header({
   const statusDotClass = scheduleDisplay.acceptingOnline
     ? 'bg-emerald-400 animate-pulse'
     : 'bg-amber-400';
+  const isVerifiedAccount = Boolean(
+    authUser &&
+      (authUser.platform === 'telegram' || authUser.platform === 'max' || authUser.role !== 'guest'),
+  );
+  const accountPlatformLabel =
+    authUser?.platform === 'telegram' ? 'Telegram' : authUser?.platform === 'max' ? 'MAX' : 'Web';
+  const accountDisplayName = authUser?.savedName || authUser?.firstName || 'Клиент';
 
   return (
     <header
@@ -88,6 +101,21 @@ export function Header({
         </button>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {!isVerifiedAccount && onOpenAuth ? (
+            <button
+              type="button"
+              onClick={() => {
+                haptic.tapLight();
+                onOpenAuth();
+              }}
+              aria-label="Войти через Telegram или MAX"
+              className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#1C1A18] px-2.5 text-[12px] font-bold text-[#E5A93C] ring-1 ring-[#E5A93C]/35 transition-colors hover:bg-[#24211E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
+            >
+              <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Войти</span>
+            </button>
+          ) : null}
+
           {myOrdersCount > 0 ? (
             <button
               type="button"
@@ -130,6 +158,37 @@ export function Header({
           </button>
         </div>
       </div>
+
+      {isVerifiedAccount && authUser ? (
+        <div
+          data-testid="account-status-strip"
+          className="mt-1.5 flex items-center justify-between gap-2 rounded-xl bg-[#1A1816]/90 px-2.5 py-1 text-[11px]"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-[#B9B0A4]">
+            <UserCheck className="h-3.5 w-3.5 shrink-0 text-[#E5A93C]" aria-hidden="true" />
+            <span className="truncate">
+              <strong className="font-semibold text-[#E5DDD2]">{accountPlatformLabel}</strong>
+              {' · '}
+              {accountDisplayName}
+              {authUser.username ? ` (@${authUser.username})` : ''}
+            </span>
+          </span>
+          {onLogout ? (
+            <button
+              type="button"
+              onClick={() => {
+                haptic.tapLight();
+                onLogout();
+              }}
+              aria-label="Выйти или сменить аккаунт"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 py-0.5 font-semibold text-[#E5A93C] transition-colors hover:bg-white/[0.06]"
+            >
+              <LogOut className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>Выйти / сменить</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {canSeeKitchen ? (
         <nav

@@ -482,9 +482,10 @@ describe('Lyubo-Shaurma — 6-Session Live TG+MAX Matrix, Safe-Area Header, Read
       await cartAfterRepeat.getByText('380 ₽').first().waitFor({ timeout: 4000 });
       await cartAfterRepeat.getByRole('button', { name: 'Закрыть корзину' }).click();
 
-      // 6. WS Disconnect & Automatic Resync on maxCook: go offline -> create order -> go online -> missed order appears without reload!
+      // 6. WS Disconnect & Automatic Resync on maxCook: go offline -> advance cooldown -> create order -> go online -> missed order appears without reload!
       await maxCook.ctx.setOffline(true);
       await maxCook.page.waitForTimeout(250);
+      nowMs += 16 * 60_000;
       const resyncOrder = await runtime.orderService.placeCustomerOrder({
         source: 'max',
         platform: 'max',

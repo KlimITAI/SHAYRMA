@@ -154,6 +154,7 @@ export interface BackendOrder {
   platform: MiniAppPlatform;
   platformUserId: string;
   customerName: string;
+  customerUsername?: string;
   phone: string;
   fulfillment: FulfillmentMethod;
   requestedWaitMinutes: ReadyTimeMinutes;
@@ -338,4 +339,18 @@ export interface BlackBoxStatusResponse {
     balanceAfter: number;
   }>;
   backups: Array<{ fileName: string; sizeBytes: number; createdAt: string }>;
+}
+
+export interface BotLinks {
+  telegramUsername?: string;
+  maxUsername?: string;
+}
+
+export interface AuthChallengeResponse {
+  challengeId: string;
+  expiresAt: string;
+  telegramUsername?: string;
+  maxUsername?: string;
+  telegramDeepLink?: string;
+  maxDeepLink?: string;
 }

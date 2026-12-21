@@ -56,6 +56,10 @@ export function buildMaxCommandsPayload() {
       description: 'Открыть меню Любо-Шаурма',
     },
     {
+      name: 'code',
+      description: 'Получить 4-значный код для входа на сайте',
+    },
+    {
       name: 'id',
       description: 'Показать ваш MAX ID',
     },

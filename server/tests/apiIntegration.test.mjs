@@ -149,21 +149,21 @@ describe('REST API permissions, guest isolation, kitchen, inventory, and admin e
         403,
       );
 
-      // Web guest MUST supply phone number on checkout
-      const webGuest = await apiJson(srv.baseUrl, '/api/auth/session', {
+      // Unauthenticated browser cannot forge anonymous web session or place orders
+      const webRejected = await apiJson(srv.baseUrl, '/api/auth/session', {
         method: 'POST',
         body: { platform: 'web', webUserId: 'browser-abc', firstName: 'Клиент Сайта' },
       });
-      const webToken = webGuest.data.token;
-      const missingPhone = await apiJson(srv.baseUrl, '/api/orders', {
+      assert.equal(webRejected.status, 401);
+
+      const unauthOrder = await apiJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
-        token: webToken,
         body: {
           fulfillment: 'pickup',
           items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
         },
       });
-      assert.equal(missingPhone.status, 400);
+      assert.equal(unauthOrder.status, 401);
 
       // Admin creates fake online order -> kitchen ready -> evening report reflects sale & grams
       const fakeOrderRes = await apiJson(srv.baseUrl, '/api/admin/test-order', {
@@ -259,7 +259,10 @@ describe('REST API permissions, guest isolation, kitchen, inventory, and admin e
       });
       const guestSession = await apiJson(baseUrl, '/api/auth/session', {
         method: 'POST',
-        body: { platform: 'web', webUserId: 'guest-ws', firstName: 'Гость' },
+        body: {
+          platform: 'telegram',
+          initData: buildSignedInitData(config.telegramBotToken, { id: 200, first_name: 'Гость' }),
+        },
       });
 
       const guestMsgs = [];

@@ -73,6 +73,65 @@ interface CartContextValue {
 
 const CartContext = createContext<CartContextValue | null>(null);
 
+const CART_STORAGE_KEY = 'lyubo_cart_v1';
+
+interface PersistedCartSnapshot {
+  shawarmaLines: CartShawarmaLine[];
+  drinkLines: CartDrinkLine[];
+  customerName: string;
+  phone: string;
+  comment: string;
+  fulfillment: FulfillmentMethod;
+  paymentMethod: PaymentMethod;
+  readyMinutes?: ReadyTimeMinutes;
+}
+
+function readPersistedCart(fallbackWait: ReadyTimeMinutes): PersistedCartSnapshot {
+  const empty: PersistedCartSnapshot = {
+    shawarmaLines: [],
+    drinkLines: [],
+    customerName: '',
+    phone: '',
+    comment: '',
+    fulfillment: 'pickup',
+    paymentMethod: 'cash',
+    readyMinutes: fallbackWait,
+  };
+  if (typeof window === 'undefined') return empty;
+  try {
+    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<PersistedCartSnapshot> | null;
+    if (!parsed || typeof parsed !== 'object') return empty;
+    const shawarmaLines = Array.isArray(parsed.shawarmaLines)
+      ? parsed.shawarmaLines.filter(
+          (l) => l && typeof l.key === 'string' && l.item?.id && Number(l.quantity) > 0,
+        )
+      : [];
+    const drinkLines = Array.isArray(parsed.drinkLines)
+      ? parsed.drinkLines.filter((l) => l && l.drink?.id && Number(l.quantity) > 0)
+      : [];
+    return {
+      shawarmaLines,
+      drinkLines,
+      customerName: typeof parsed.customerName === 'string' ? parsed.customerName : '',
+      phone: typeof parsed.phone === 'string' ? parsed.phone : '',
+      comment: typeof parsed.comment === 'string' ? parsed.comment : '',
+      fulfillment: parsed.fulfillment === 'dine_in' ? 'dine_in' : 'pickup',
+      paymentMethod:
+        parsed.paymentMethod === 'transfer' || parsed.paymentMethod === 'card'
+          ? parsed.paymentMethod
+          : 'cash',
+      readyMinutes:
+        parsed.readyMinutes === 15 || parsed.readyMinutes === 30 || parsed.readyMinutes === 45
+          ? parsed.readyMinutes
+          : fallbackWait,
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export function CartProvider({
   children,
   defaultWaitMinutes = 15,
@@ -80,23 +139,50 @@ export function CartProvider({
   children: ReactNode;
   defaultWaitMinutes?: ReadyTimeMinutes;
 }) {
-  const [shawarmaLines, setShawarmaLines] = useState<CartShawarmaLine[]>([]);
-  const [drinkLines, setDrinkLines] = useState<CartDrinkLine[]>([]);
-  const [customerName, setCustomerNameState] = useState('');
-  const [phone, setPhoneState] = useState('');
-  const [comment, setCommentState] = useState('');
-  const [fulfillment, setFulfillmentState] = useState<FulfillmentMethod>('pickup');
-  const [paymentMethod, setPaymentMethodState] = useState<PaymentMethod>('cash');
-  const [readyMinutes, setReadyMinutesState] = useState<ReadyTimeMinutes>(defaultWaitMinutes);
+  const initialRef = useRef<PersistedCartSnapshot | null>(null);
+  if (initialRef.current === null) {
+    initialRef.current = readPersistedCart(defaultWaitMinutes);
+  }
+  const initial = initialRef.current;
+
+  const [shawarmaLines, setShawarmaLines] = useState<CartShawarmaLine[]>(initial.shawarmaLines);
+  const [drinkLines, setDrinkLines] = useState<CartDrinkLine[]>(initial.drinkLines);
+  const [customerName, setCustomerNameState] = useState(initial.customerName);
+  const [phone, setPhoneState] = useState(initial.phone);
+  const [comment, setCommentState] = useState(initial.comment);
+  const [fulfillment, setFulfillmentState] = useState<FulfillmentMethod>(initial.fulfillment);
+  const [paymentMethod, setPaymentMethodState] = useState<PaymentMethod>(initial.paymentMethod);
+  const [readyMinutes, setReadyMinutesState] = useState<ReadyTimeMinutes>(
+    initial.readyMinutes ?? defaultWaitMinutes,
+  );
   const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState<string>(() => makeCheckoutKey());
   const [submittedOrder, setSubmittedOrder] = useState<SubmittedOrder | null>(null);
   const [orderCounter, setOrderCounter] = useState(104);
-  const nameDirtyRef = useRef(false);
-  const phoneDirtyRef = useRef(false);
+  const nameDirtyRef = useRef(Boolean(initial.customerName));
+  const phoneDirtyRef = useRef(Boolean(initial.phone));
 
   useEffect(() => {
     setReadyMinutesState(defaultWaitMinutes);
   }, [defaultWaitMinutes]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const payload: PersistedCartSnapshot = {
+        shawarmaLines,
+        drinkLines,
+        customerName,
+        phone,
+        comment,
+        fulfillment,
+        paymentMethod,
+        readyMinutes,
+      };
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota / WebView restrictions
+    }
+  }, [shawarmaLines, drinkLines, customerName, phone, comment, fulfillment, paymentMethod, readyMinutes]);
 
   const rotateIdempotencyKey = useCallback(() => {
     setCheckoutIdempotencyKey(makeCheckoutKey());

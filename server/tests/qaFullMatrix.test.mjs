@@ -55,7 +55,7 @@ async function startMatrixHarness({ adminIds = 'telegram:100,max:888', existingD
   const dbPath = existingDbPath || path.join(dir, 'matrix.db');
   const tgCalls = [];
   const maxCalls = [];
-  const nowMs = Date.parse('2026-12-17T06:00:00Z'); // 13:00 Asia/Novokuznetsk
+  let nowMs = Date.parse('2026-12-17T06:00:00Z'); // 13:00 Asia/Novokuznetsk
 
   const spyFetch = async (url, init = {}) => {
     const urlStr = String(url);
@@ -154,6 +154,9 @@ async function startMatrixHarness({ adminIds = 'telegram:100,max:888', existingD
     runtime,
     tgCalls,
     maxCalls,
+    advanceMs(ms) {
+      nowMs += ms;
+    },
     async close() {
       await runtime.close().catch(() => {});
       await new Promise((resolve) => server.close(resolve));
@@ -366,6 +369,7 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
       assert.equal(thirdIssue.status, 409);
 
       // 4. Simultaneous ready vs cancel (no stockAction) AND concurrent double cancel
+      srv.advanceMs(16 * 60_000);
       const o2 = (await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
         token: custToken,
@@ -660,12 +664,17 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
       );
       await new Promise((r) => setTimeout(r, 40));
 
+      const maxCust2Token = (await reqJson(srv.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: { platform: 'max', initData: buildSignedInitData(srv.config.maxBotToken, { id: 603, first_name: 'Тест MAX 2' }) },
+      })).data.token;
+
       srv.tgCalls.length = 0;
       srv.maxCalls.length = 0;
       // 1) Cross-origin MAX checkout -> hits ALL 4 staff sockets (TG Admin, TG Cook, MAX Cook, MAX Admin) + both bots!
       const crossMaxOrder = await reqJson(srv.baseUrl, '/api/orders', {
         method: 'POST',
-        token: custToken,
+        token: maxCust2Token,
         headers: { Origin: 'https://klimitai.github.io', 'X-Idempotency-Key': 'cross-max-ws-1' },
         body: {
           fulfillment: 'pickup',
@@ -1192,6 +1201,469 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
         fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
       } catch {
         // Windows antivirus/indexer may hold transient directory lock in os.tmpdir()
+      }
+    }
+  });
+
+  it('enforces full TG/MAX OTP auth lifecycle, 30s spam guard, 5-attempt burn, 5m expiry, 30d HttpOnly cookie persistence across restart, logout, admin exemption, and owner inline block toggles', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-otp-lifecycle-'));
+    const dbPath = path.join(tmpDir, 'otp.db');
+    let nowMs = new Date('2026-12-17T06:00:00Z').getTime();
+
+    const startOtpServer = async () => {
+      const tgCalls = [];
+      const maxCalls = [];
+      const distDir = path.join(tmpDir, 'dist');
+      fs.mkdirSync(distDir, { recursive: true });
+      fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>OK</body></html>', 'utf8');
+
+      const fetchSpy = async (url, init = {}) => {
+        const u = String(url);
+        const body = init.body ? JSON.parse(String(init.body)) : null;
+        if (u.includes('api.telegram.org')) {
+          const m = u.match(/\/bot[^/]+\/([^/?]+)/);
+          tgCalls.push({
+            method: m ? m[1] : 'unknown',
+            chatId: body?.chat_id !== undefined ? String(body.chat_id) : null,
+            messageId: body?.message_id ?? null,
+            text: typeof body?.text === 'string' ? body.text : '',
+            body,
+          });
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { ok: true, result: { message_id: tgCalls.length } };
+            },
+            async text() {
+              return JSON.stringify({ ok: true, result: { message_id: tgCalls.length } });
+            },
+          };
+        }
+        if (u.includes('platform-api.max.ru')) {
+          const parsedUrl = new URL(u);
+          maxCalls.push({
+            method: init.method || 'GET',
+            path: parsedUrl.pathname,
+            userId: parsedUrl.searchParams.get('user_id'),
+            messageId: parsedUrl.searchParams.get('message_id'),
+            text: typeof body?.text === 'string' ? body.text : '',
+            body,
+          });
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { message: { body: { mid: `max-mid-${maxCalls.length}` } } };
+            },
+            async text() {
+              return JSON.stringify({ message: { body: { mid: `max-mid-${maxCalls.length}` } } });
+            },
+          };
+        }
+        throw new Error(`Unexpected fetch in OTP lifecycle test: ${u}`);
+      };
+
+      const serverConfig = {
+        port: 0,
+        dataDir: tmpDir,
+        databaseUrl: `file:${dbPath}`,
+        sessionSecret: 'otp-matrix-secret',
+        adminPasscode: 'otp-pass-26',
+        adminIds: parseAdminIds('telegram:100,max:888'),
+        telegramBotToken: 'tg-otp-token',
+        telegramBotUsername: 'lyubo_tg_otp_bot',
+        maxBotToken: 'max-otp-token',
+        maxBotUsername: 'lyubo_max_otp_bot',
+        maxApiBase: 'https://platform-api.max.ru',
+        miniAppUrl: 'https://shayrma-viktor1993.msk1.amvera.tech',
+        publicUrl: 'https://shayrma-viktor1993.msk1.amvera.tech',
+        botWebhookSecret: 'otp-hook-sec',
+        telegramWebhookSecret: 'otp-tg-sec',
+        maxWebhookSecret: 'otp-max-sec',
+        botMode: 'none',
+        shop: { openHour: 10, closeHour: 21, cutoffMinutes: 20, timezone: 'Asia/Novokuznetsk' },
+      };
+      const server = http.createServer();
+      const runtime = await createServerApp({
+        server,
+        config: serverConfig,
+        fetchFn: fetchSpy,
+        nowFn: () => new Date(nowMs),
+        serveStatic: true,
+        frontendDistDir: distDir,
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const addr = server.address();
+      return {
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        config: serverConfig,
+        runtime,
+        tgCalls,
+        maxCalls,
+        async close() {
+          await runtime.close().catch(() => {});
+          await new Promise((resolve) => server.close(resolve));
+        },
+      };
+    };
+
+    const waitForCall = async (arr, pred, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const hit = arr.find(pred);
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return null;
+    };
+
+    let srv1 = await startOtpServer();
+    let srv2 = null;
+    try {
+      // 1. Bootstrap exposes botLinks
+      const boot = await reqJson(srv1.baseUrl, '/api/bootstrap');
+      assert.equal(boot.status, 200);
+      assert.equal(boot.data.botLinks?.telegramUsername, 'lyubo_tg_otp_bot');
+      assert.equal(boot.data.botLinks?.maxUsername, 'lyubo_max_otp_bot');
+      assert.equal(boot.data.me, null);
+
+      // 2. TG challenge -> /start auth_<cid> -> 4-digit code
+      const ch1 = await reqJson(srv1.baseUrl, '/api/auth/challenge', {
+        method: 'POST',
+        body: { platform: 'telegram' },
+      });
+      assert.equal(ch1.status, 200);
+      assert.equal(ch1.data.telegramDeepLink, `https://t.me/lyubo_tg_otp_bot?start=auth_${ch1.data.challengeId}`);
+
+      await reqJson(srv1.baseUrl, `/api/webhooks/telegram/${srv1.config.telegramWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_id: 70001,
+          message: { chat: { id: 410 }, from: { id: 410, first_name: 'Иван OTP', username: 'ivan_tg' }, text: `/start auth_${ch1.data.challengeId}` },
+        },
+      });
+      const msg1 = await waitForCall(srv1.tgCalls, (c) => c.chatId === '410' && /\d{4}/.test(c.text));
+      assert.ok(msg1, 'TG bot must send 4-digit OTP code');
+      const code1 = msg1.text.match(/(\d{4})/)[1];
+
+      // 3. 30-second anti-spam guard without burning code1
+      nowMs += 5_000;
+      srv1.tgCalls.length = 0;
+      await reqJson(srv1.baseUrl, `/api/webhooks/telegram/${srv1.config.telegramWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_id: 70002,
+          message: { chat: { id: 410 }, from: { id: 410, first_name: 'Иван OTP', username: 'ivan_tg' }, text: '/code' },
+        },
+      });
+      const cooldownMsg = await waitForCall(srv1.tgCalls, (c) => c.chatId === '410' && /секунд|Подождите/i.test(c.text));
+      assert.ok(cooldownMsg, 'Requesting second OTP within 30s must return cooldown message');
+
+      // 4. After 30s, issuing code2 burns code1 immediately
+      nowMs += 31_000;
+      srv1.tgCalls.length = 0;
+      await reqJson(srv1.baseUrl, `/api/webhooks/telegram/${srv1.config.telegramWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_id: 70003,
+          message: { chat: { id: 410 }, from: { id: 410, first_name: 'Иван OTP', username: 'ivan_tg' }, text: `/start auth_${ch1.data.challengeId}` },
+        },
+      });
+      const msg2 = await waitForCall(srv1.tgCalls, (c) => c.chatId === '410' && /\d{4}/.test(c.text));
+      assert.ok(msg2);
+      const code2 = msg2.text.match(/(\d{4})/)[1];
+
+      const oldVerify = await reqJson(srv1.baseUrl, '/api/auth/code/verify', {
+        method: 'POST',
+        body: { platform: 'telegram', code: code1 },
+      });
+      assert.equal(oldVerify.status, 401, 'Old OTP code1 must burn when code2 is issued');
+
+      // 5. 5 wrong attempts burn code2 (1..4 -> 401, 5th -> 429 exhausted; burned code2 rejected even without challengeId)
+      const wrongCode = code2 === '0000' ? '1111' : '0000';
+      for (let i = 0; i < 5; i += 1) {
+        const failRes = await reqJson(srv1.baseUrl, '/api/auth/code/verify', {
+          method: 'POST',
+          body: { platform: 'telegram', code: wrongCode, challengeId: ch1.data.challengeId },
+        });
+        assert.equal(failRes.status, i < 4 ? 401 : 429);
+        assert.equal(Boolean(failRes.data.exhausted), i === 4);
+      }
+      const afterExhausted = await reqJson(srv1.baseUrl, '/api/auth/code/verify', {
+        method: 'POST',
+        body: { platform: 'telegram', code: code2 },
+      });
+      assert.equal(afterExhausted.status, 401, 'Real code2 must fail once 5 wrong attempts burned it');
+
+      // 6. 5-minute TTL expiry
+      nowMs += 31_000;
+      srv1.tgCalls.length = 0;
+      await reqJson(srv1.baseUrl, `/api/webhooks/telegram/${srv1.config.telegramWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_id: 70004,
+          message: { chat: { id: 410 }, from: { id: 410, first_name: 'Иван OTP', username: 'ivan_tg' }, text: '/code' },
+        },
+      });
+      const msg3 = await waitForCall(srv1.tgCalls, (c) => c.chatId === '410' && /\d{4}/.test(c.text));
+      const code3 = msg3.text.match(/(\d{4})/)[1];
+      nowMs += 5 * 60_000 + 1000;
+      const expiredRes = await reqJson(srv1.baseUrl, '/api/auth/code/verify', {
+        method: 'POST',
+        body: { platform: 'telegram', code: code3 },
+      });
+      assert.equal(expiredRes.status, 401, 'Expired OTP (>5m) must be rejected');
+
+      // 7. Successful verify sets HttpOnly lyubo_session cookie, single-use burns code4, survives server restart, and /api/auth/logout revokes it
+      nowMs += 31_000;
+      srv1.tgCalls.length = 0;
+      const ch2 = await reqJson(srv1.baseUrl, '/api/auth/challenge', { method: 'POST', body: { platform: 'telegram' } });
+      await reqJson(srv1.baseUrl, `/api/webhooks/telegram/${srv1.config.telegramWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_id: 70005,
+          message: { chat: { id: 410 }, from: { id: 410, first_name: 'Иван OTP', username: 'ivan_tg' }, text: `/start auth_${ch2.data.challengeId}` },
+        },
+      });
+      const msg4 = await waitForCall(srv1.tgCalls, (c) => c.chatId === '410' && /\d{4}/.test(c.text));
+      const code4 = msg4.text.match(/(\d{4})/)[1];
+
+      const verifyOk = await reqJson(srv1.baseUrl, '/api/auth/code/verify', {
+        method: 'POST',
+        body: { platform: 'telegram', code: code4, challengeId: ch2.data.challengeId },
+      });
+      assert.equal(verifyOk.status, 200);
+      assert.equal(verifyOk.data.user.platform, 'telegram');
+      assert.equal(verifyOk.data.user.platformUserId, '410');
+      assert.equal(verifyOk.data.user.username, 'ivan_tg');
+
+      const setCookieHeader = verifyOk.headers.get('set-cookie') || '';
+      assert.match(setCookieHeader, /lyubo_session=/);
+      assert.match(setCookieHeader, /HttpOnly/i);
+      const cookiePair = setCookieHeader.split(';')[0];
+
+      // Single-use: reusing code4 must fail
+      const reuseRes = await reqJson(srv1.baseUrl, '/api/auth/code/verify', {
+        method: 'POST',
+        body: { platform: 'telegram', code: code4, challengeId: ch2.data.challengeId },
+      });
+      assert.equal(reuseRes.status, 401);
+
+      // Restart server on same SQLite DB -> cookie stays valid (30d persisted session)
+      await srv1.close();
+      srv1 = null;
+      srv2 = await startOtpServer();
+
+      const bootAfterRestart = await reqJson(srv2.baseUrl, '/api/bootstrap', {
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(bootAfterRestart.status, 200);
+      assert.equal(bootAfterRestart.data.me?.platformUserId, '410');
+      assert.equal(bootAfterRestart.data.me?.username, 'ivan_tg');
+
+      // MAX bot_started payload challenge
+      const maxCh = await reqJson(srv2.baseUrl, '/api/auth/challenge', { method: 'POST', body: { platform: 'max' } });
+      await reqJson(srv2.baseUrl, `/api/webhooks/max/${srv2.config.maxWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_type: 'bot_started',
+          payload: `auth_${maxCh.data.challengeId}`,
+          chat_id: 512,
+          user: { user_id: 512, name: 'Ольга MAX', username: 'olga_max' },
+        },
+      });
+      const maxOtpMsg = await waitForCall(srv2.maxCalls, (c) => c.userId === '512' && /\d{4}/.test(c.text));
+      assert.ok(maxOtpMsg, 'MAX bot_started auth payload must send OTP code');
+      const maxCode = maxOtpMsg.text.match(/(\d{4})/)[1];
+      const maxVerified = await reqJson(srv2.baseUrl, '/api/auth/code/verify', {
+        method: 'POST',
+        body: { platform: 'max', code: maxCode, challengeId: maxCh.data.challengeId },
+      });
+      assert.equal(maxVerified.status, 200);
+      assert.equal(maxVerified.data.user.platform, 'max');
+      assert.equal(maxVerified.data.user.username, 'olga_max');
+
+      // Logout revokes persistent DB session (cookie & bearer token rejected after logout)
+      const logoutRes = await reqJson(srv2.baseUrl, '/api/auth/logout', {
+        method: 'POST',
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(logoutRes.status, 200);
+      const bootAfterLogout = await reqJson(srv2.baseUrl, '/api/bootstrap', {
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(bootAfterLogout.data.me, null);
+
+      const postOrderAfterLogout = await reqJson(srv2.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: verifyOk.data.token,
+        body: {
+          fulfillment: 'pickup',
+          paymentMethod: 'cash',
+          requestedWaitMinutes: 15,
+          items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+        },
+      });
+      assert.equal(postOrderAfterLogout.status, 401);
+
+      // 8. Admin exemption + Owner inline bot toggle_block (TG & MAX) + client 403 block
+      const tgAdminTok = (await reqJson(srv2.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: { platform: 'telegram', initData: buildSignedInitData(srv2.config.telegramBotToken, { id: 100, first_name: 'Клим', username: 'klim_owner' }) },
+      })).data.token;
+      await reqJson(srv2.baseUrl, '/api/auth/session', {
+        method: 'POST',
+        body: { platform: 'max', initData: buildSignedInitData(srv2.config.maxBotToken, { id: 888, first_name: 'Шеф MAX', username: 'max_owner' }) },
+      });
+      await reqJson(srv2.baseUrl, '/api/admin/staff', {
+        method: 'POST',
+        token: tgAdminTok,
+        body: { platform: 'telegram', platformUserId: '710', firstName: 'Повар 710', role: 'cook' },
+      });
+      srv2.tgCalls.length = 0;
+      srv2.maxCalls.length = 0;
+
+      const custOrderRes = await reqJson(srv2.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: maxVerified.data.token,
+        body: {
+          fulfillment: 'pickup',
+          paymentMethod: 'cash',
+          requestedWaitMinutes: 15,
+          idempotencyKey: 'otp-max-order-1',
+          items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+        },
+      });
+      assert.equal(custOrderRes.status, 201);
+      assert.equal(custOrderRes.data.order.platform, 'max');
+      assert.equal(custOrderRes.data.order.platformUserId, '512');
+      assert.equal(custOrderRes.data.order.customerUsername, 'olga_max');
+
+      await srv2.runtime.notifications.drain(3000);
+      await new Promise((r) => setTimeout(r, 60));
+
+      const ownerTgMsg = srv2.tgCalls.find((c) => c.chatId === '100' && /512/.test(c.text));
+      assert.ok(ownerTgMsg, 'Owner TG must receive order notification');
+      assert.match(ownerTgMsg.text, /MAX/);
+      assert.match(ownerTgMsg.text, /@olga_max/);
+      assert.match(ownerTgMsg.text, /ID:\s*512/);
+      const ownerButtons = ownerTgMsg.body?.reply_markup?.inline_keyboard?.flat() || [];
+      assert.ok(
+        ownerButtons.some((b) => b.callback_data === `order:${custOrderRes.data.order.id}:toggle_block` && /Заблокировать клиента/.test(b.text)),
+        'Owner message must include toggle_block inline button',
+      );
+
+      const cookTgMsg = srv2.tgCalls.find((c) => c.chatId === '710' && /512/.test(c.text));
+      assert.ok(cookTgMsg, 'Cook TG must receive order notification');
+      const cookButtons = cookTgMsg.body?.reply_markup?.inline_keyboard?.flat() || [];
+      assert.equal(
+        cookButtons.some((b) => String(b.callback_data || '').includes('toggle_block')),
+        false,
+        'Cook must NOT receive admin-only block button',
+      );
+
+      const ownerMaxMsg = srv2.maxCalls.find((c) => c.userId === '888' && /512/.test(c.text));
+      assert.ok(ownerMaxMsg, 'Owner MAX must receive order notification');
+      assert.ok(
+        JSON.stringify(ownerMaxMsg.body || {}).includes('Заблокировать клиента'),
+        'Owner MAX notification must include toggle_block button',
+      );
+
+      // Cook attempting toggle_block directly via callback must fail
+      srv2.tgCalls.length = 0;
+      await reqJson(srv2.baseUrl, `/api/webhooks/telegram/${srv2.config.telegramWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_id: 70006,
+          callback_query: {
+            id: 'cb-cook-deny',
+            from: { id: 710, first_name: 'Повар' },
+            data: `order:${custOrderRes.data.order.id}:toggle_block`,
+          },
+        },
+      });
+      const cookDenyAns = await waitForCall(srv2.tgCalls, (c) => c.method === 'answerCallbackQuery');
+      assert.match(cookDenyAns?.body?.text || '', /только владелец/i);
+
+      // Owner toggles block in TG -> client 403 exact text & inline button flips to Разблокировать
+      srv2.tgCalls.length = 0;
+      srv2.maxCalls.length = 0;
+      await reqJson(srv2.baseUrl, `/api/webhooks/telegram/${srv2.config.telegramWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_id: 70007,
+          callback_query: {
+            id: 'cb-owner-block',
+            from: { id: 100, first_name: 'Клим' },
+            data: `order:${custOrderRes.data.order.id}:toggle_block`,
+          },
+        },
+      });
+      const blockEdit = await waitForCall(srv2.tgCalls, (c) => c.method === 'editMessageText' && c.chatId === '100');
+      assert.ok(blockEdit, 'Owner TG message must edit in-place on toggle_block');
+      assert.ok(
+        (blockEdit.body?.reply_markup?.inline_keyboard?.flat() || []).some((b) => /Разблокировать клиента/.test(b.text)),
+      );
+      const maxBlockEdit = await waitForCall(
+        srv2.maxCalls,
+        (c) => c.method === 'PUT' && c.path === '/messages' && JSON.stringify(c.body || {}).includes('Разблокировать клиента'),
+      );
+      assert.ok(maxBlockEdit, 'MAX owner message must sync to Разблокировать клиента');
+
+      const blockedOrderRes = await reqJson(srv2.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: maxVerified.data.token,
+        body: {
+          fulfillment: 'pickup',
+          paymentMethod: 'cash',
+          requestedWaitMinutes: 15,
+          items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+        },
+      });
+      assert.equal(blockedOrderRes.status, 403);
+      assert.match(blockedOrderRes.data.error, /^Ваш аккаунт заблокирован для оформления заказов/);
+
+      // Owner toggles unblock via MAX callback -> TG button restores Заблокировать клиента
+      await reqJson(srv2.baseUrl, `/api/webhooks/max/${srv2.config.maxWebhookSecret}`, {
+        method: 'POST',
+        body: {
+          update_type: 'message_callback',
+          callback: {
+            callback_id: 'max-unblock-1',
+            payload: `order:${custOrderRes.data.order.id}:toggle_block`,
+            user: { user_id: 888, name: 'Шеф MAX' },
+          },
+        },
+      });
+      const unblockEdit = await waitForCall(
+        srv2.tgCalls,
+        (c) => c.method === 'editMessageText' && (c.body?.reply_markup?.inline_keyboard?.flat() || []).some((b) => /Заблокировать клиента/.test(b.text)),
+      );
+      assert.ok(unblockEdit, 'Owner TG message must flip back to Заблокировать клиента');
+
+      // Admin exemption: TG admin 100 places 2 rapid active orders back-to-back (<1s apart) -> both 201!
+      for (const idx of [1, 2]) {
+        const admOrd = await reqJson(srv2.baseUrl, '/api/orders', {
+          method: 'POST',
+          token: tgAdminTok,
+          body: {
+            fulfillment: 'pickup',
+            paymentMethod: 'cash',
+            requestedWaitMinutes: 15,
+            idempotencyKey: `admin-exempt-${idx}`,
+            items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+          },
+        });
+        assert.equal(admOrd.status, 201, `Admin exemption failed on rapid order #${idx}`);
+      }
+    } finally {
+      await srv1?.close().catch(() => {});
+      await srv2?.close().catch(() => {});
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+      } catch {
+        // Ignore Windows file lock cleanup warnings
       }
     }
   });

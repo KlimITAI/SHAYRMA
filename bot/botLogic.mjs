@@ -58,6 +58,10 @@ export function buildCommandsPayload() {
         description: 'Открыть меню Любо-Шаурма',
       },
       {
+        command: 'code',
+        description: 'Получить 4-значный код для входа на сайте',
+      },
+      {
         command: 'id',
         description: 'Показать ваш ID для выдачи прав',
       },

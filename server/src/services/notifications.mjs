@@ -85,7 +85,18 @@ export function formatStaffOrderMessage(order, mode = 'plain') {
     `Статус: ${STATUS_LABELS[order.status] || esc(order.status)}`,
     `Получение: ${order.fulfillment === 'pickup' ? 'Самовывоз' : 'В зале'} (~${effectiveWait} мин) · ${payLabel}`,
   ];
-  if (order.customerName) {
+  if (order.source !== 'window') {
+    const cleanName = sanitizePlainText(order.customerName || 'Клиент').slice(0, 120) || 'Клиент';
+    const cleanUsername = sanitizePlainText(order.customerUsername || '')
+      .replace(/^@+/, '')
+      .slice(0, 80);
+    const usernamePart = cleanUsername ? ` (@${esc(cleanUsername)})` : '';
+    const platformLabel =
+      order.platform === 'telegram' ? 'Telegram' : order.platform === 'max' ? 'MAX' : SOURCE_LABELS[order.source] || order.source;
+    const idPart = order.platformUserId ? ` · ID: ${esc(sanitizePlainText(String(order.platformUserId)).slice(0, 64))}` : '';
+    lines.push(`Клиент: ${esc(cleanName)}${usernamePart}`);
+    lines.push(`Платформа: ${esc(platformLabel)}${idPart}`);
+  } else if (order.customerName) {
     lines.push(`Клиент: ${esc(sanitizePlainText(order.customerName).slice(0, 120))}`);
   }
   if (order.phone) {
@@ -111,49 +122,63 @@ export function formatStaffOrderMessage(order, mode = 'plain') {
   return truncateText(lines.join('\n'), isHtml ? MAX_TG_LENGTH : MAX_MAX_LENGTH);
 }
 
-function buildTelegramStaffKeyboard(order) {
-  if (order.status === 'issued' || order.status === 'cancelled') {
-    return { inline_keyboard: [] };
-  }
-  if (order.status === 'ready') {
-    return {
-      inline_keyboard: [[{ text: 'Выдан клиенту', callback_data: `order:${order.id}:issue` }]],
-    };
-  }
-  const row1 = [];
-  if (order.status === 'pending') {
-    row1.push({ text: 'Принять', callback_data: `order:${order.id}:accept` });
-  }
-  row1.push({ text: 'Очередь +15 мин', callback_data: `order:${order.id}:delay` });
-  const row2 = [
-    { text: 'Готов', callback_data: `order:${order.id}:ready` },
-    { text: 'Отменить', callback_data: `order:${order.id}:cancel` },
-  ];
-  return { inline_keyboard: [row1, row2] };
+function buildBlockToggleLabel(customerBlocked) {
+  return customerBlocked ? '✅ Разблокировать клиента' : '🚫 Заблокировать клиента';
 }
 
-function buildMaxStaffAttachments(order) {
-  if (order.status === 'issued' || order.status === 'cancelled') {
-    return [];
-  }
+function buildTelegramStaffKeyboard(order, { includeBlockButton = false, customerBlocked = false } = {}) {
+  const rows = [];
   if (order.status === 'ready') {
-    return [
-      {
-        type: 'inline_keyboard',
-        payload: { buttons: [[{ type: 'callback', text: 'Выдан клиенту', payload: `order:${order.id}:issue` }]] },
-      },
+    rows.push([{ text: 'Выдан клиенту', callback_data: `order:${order.id}:issue` }]);
+  } else if (order.status !== 'issued' && order.status !== 'cancelled') {
+    const row1 = [];
+    if (order.status === 'pending') {
+      row1.push({ text: 'Принять', callback_data: `order:${order.id}:accept` });
+    }
+    row1.push({ text: 'Очередь +15 мин', callback_data: `order:${order.id}:delay` });
+    const row2 = [
+      { text: 'Готов', callback_data: `order:${order.id}:ready` },
+      { text: 'Отменить', callback_data: `order:${order.id}:cancel` },
     ];
+    rows.push(row1, row2);
   }
-  const row1 = [];
-  if (order.status === 'pending') {
-    row1.push({ type: 'callback', text: 'Принять', payload: `order:${order.id}:accept` });
+  if (includeBlockButton && order.source !== 'window' && order.platformUserId) {
+    rows.push([
+      {
+        text: buildBlockToggleLabel(customerBlocked),
+        callback_data: `order:${order.id}:toggle_block`,
+      },
+    ]);
   }
-  row1.push({ type: 'callback', text: 'Очередь +15 мин', payload: `order:${order.id}:delay` });
-  const row2 = [
-    { type: 'callback', text: 'Готов', payload: `order:${order.id}:ready` },
-    { type: 'callback', text: 'Отменить', payload: `order:${order.id}:cancel` },
-  ];
-  return [{ type: 'inline_keyboard', payload: { buttons: [row1, row2] } }];
+  return { inline_keyboard: rows };
+}
+
+function buildMaxStaffAttachments(order, { includeBlockButton = false, customerBlocked = false } = {}) {
+  const buttons = [];
+  if (order.status === 'ready') {
+    buttons.push([{ type: 'callback', text: 'Выдан клиенту', payload: `order:${order.id}:issue` }]);
+  } else if (order.status !== 'issued' && order.status !== 'cancelled') {
+    const row1 = [];
+    if (order.status === 'pending') {
+      row1.push({ type: 'callback', text: 'Принять', payload: `order:${order.id}:accept` });
+    }
+    row1.push({ type: 'callback', text: 'Очередь +15 мин', payload: `order:${order.id}:delay` });
+    const row2 = [
+      { type: 'callback', text: 'Готов', payload: `order:${order.id}:ready` },
+      { type: 'callback', text: 'Отменить', payload: `order:${order.id}:cancel` },
+    ];
+    buttons.push(row1, row2);
+  }
+  if (includeBlockButton && order.source !== 'window' && order.platformUserId) {
+    buttons.push([
+      {
+        type: 'callback',
+        text: buildBlockToggleLabel(customerBlocked),
+        payload: `order:${order.id}:toggle_block`,
+      },
+    ]);
+  }
+  return buttons.length > 0 ? [{ type: 'inline_keyboard', payload: { buttons } }] : [];
 }
 
 function sleep(ms) {
@@ -445,8 +470,19 @@ export function createNotificationService({
       const staff = await db.listStaffRecipients();
       if (staff.length === 0) return [];
 
-      const tgText = formatStaffOrderMessage(order, 'html');
-      const maxText = formatStaffOrderMessage(order, 'plain');
+      const customerUser =
+        order.source !== 'window' && order.platform && order.platformUserId && db.getUserByPlatformId
+          ? await db.getUserByPlatformId(order.platform, order.platformUserId).catch(() => null)
+          : null;
+      const customerBlocked = Boolean(customerUser?.isBlocked);
+      const canOfferBlock = order.source !== 'window' && Boolean(order.platformUserId) && !customerUser?.isEnvSuperAdmin;
+      const enrichedOrder =
+        customerUser && !order.customerUsername && customerUser.username
+          ? { ...order, customerUsername: customerUser.username }
+          : order;
+
+      const tgText = formatStaffOrderMessage(enrichedOrder, 'html');
+      const maxText = formatStaffOrderMessage(enrichedOrder, 'plain');
       const tgStaff = staff.filter((m) => m.platform === 'telegram' && config.telegramBotToken);
       const maxStaff = staff.filter((m) => m.platform === 'max' && config.maxBotToken);
 
@@ -462,12 +498,15 @@ export function createNotificationService({
                       chat_id: uid,
                       text: tgText,
                       parse_mode: 'HTML',
-                      reply_markup: buildTelegramStaffKeyboard(order),
+                      reply_markup: buildTelegramStaffKeyboard(enrichedOrder, {
+                        includeBlockButton: canOfferBlock && member.role === 'admin',
+                        customerBlocked,
+                      }),
                     },
                     uid,
                   );
                   return result?.message_id
-                    ? { platform: 'telegram', recipientId: uid, messageId: result.message_id }
+                    ? { platform: 'telegram', recipientId: uid, messageId: result.message_id, role: member.role }
                     : null;
                 }),
               );
@@ -486,12 +525,15 @@ export function createNotificationService({
                     `/messages?user_id=${encodeURIComponent(uid)}`,
                     {
                       text: maxText,
-                      attachments: buildMaxStaffAttachments(order),
+                      attachments: buildMaxStaffAttachments(enrichedOrder, {
+                        includeBlockButton: canOfferBlock && member.role === 'admin',
+                        customerBlocked,
+                      }),
                     },
                     uid,
                   );
                   const mid = result?.message?.body?.mid || null;
-                  return mid ? { platform: 'max', recipientId: uid, messageId: mid } : null;
+                  return mid ? { platform: 'max', recipientId: uid, messageId: mid, role: member.role } : null;
                 }),
               );
               return results.filter(Boolean);
@@ -513,12 +555,23 @@ export function createNotificationService({
       const refs = Array.isArray(order.staffNotifications) ? order.staffNotifications : [];
       if (refs.length === 0) return;
 
+      const customerUser =
+        order.source !== 'window' && order.platform && order.platformUserId && db.getUserByPlatformId
+          ? await db.getUserByPlatformId(order.platform, order.platformUserId).catch(() => null)
+          : null;
+      const customerBlocked = Boolean(customerUser?.isBlocked);
+      const canOfferBlock = order.source !== 'window' && Boolean(order.platformUserId) && !customerUser?.isEnvSuperAdmin;
+      const enrichedOrder =
+        customerUser && !order.customerUsername && customerUser.username
+          ? { ...order, customerUsername: customerUser.username }
+          : order;
+
       const tgRefs = refs.filter((r) => r.platform === 'telegram' && config.telegramBotToken);
       const maxRefs = refs.filter((r) => r.platform === 'max' && config.maxBotToken);
       const tasks = [];
 
       if (tgRefs.length > 0) {
-        const tgText = formatStaffOrderMessage(order, 'html');
+        const tgText = formatStaffOrderMessage(enrichedOrder, 'html');
         tasks.push(
           tgQueue.enqueue(() =>
             Promise.allSettled(
@@ -530,7 +583,10 @@ export function createNotificationService({
                     message_id: ref.messageId,
                     text: tgText,
                     parse_mode: 'HTML',
-                    reply_markup: buildTelegramStaffKeyboard(order),
+                    reply_markup: buildTelegramStaffKeyboard(enrichedOrder, {
+                      includeBlockButton: canOfferBlock && ref.role === 'admin',
+                      customerBlocked,
+                    }),
                   },
                   String(ref.recipientId),
                 ),
@@ -541,7 +597,7 @@ export function createNotificationService({
       }
 
       if (maxRefs.length > 0) {
-        const maxText = formatStaffOrderMessage(order, 'plain');
+        const maxText = formatStaffOrderMessage(enrichedOrder, 'plain');
         tasks.push(
           maxQueue.enqueue(() =>
             Promise.allSettled(
@@ -551,7 +607,10 @@ export function createNotificationService({
                   `/messages?message_id=${encodeURIComponent(String(ref.messageId))}`,
                   {
                     text: maxText,
-                    attachments: buildMaxStaffAttachments(order),
+                    attachments: buildMaxStaffAttachments(enrichedOrder, {
+                      includeBlockButton: canOfferBlock && ref.role === 'admin',
+                      customerBlocked,
+                    }),
                   },
                   String(ref.recipientId),
                 ),

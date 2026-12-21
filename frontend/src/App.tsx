@@ -16,6 +16,9 @@ const AboutSpotModal = lazy(() =>
 const AdminView = lazy(() =>
   import('./components/AdminView').then((m) => ({ default: m.AdminView })),
 );
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal })),
+);
 const CartSheet = lazy(() =>
   import('./components/CartSheet').then((m) => ({ default: m.CartSheet })),
 );
@@ -46,6 +49,7 @@ import type {
   AddonItem,
   AuthUser,
   BackendOrder,
+  BotLinks,
   DrinkItem,
   FlavorCategoryId,
   MiniAppPlatform,
@@ -104,6 +108,10 @@ function AppShell({
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isMyOrdersOpen, setIsMyOrdersOpen] = useState(false);
   const [isStaffLoginOpen, setIsStaffLoginOpen] = useState(false);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalNotice, setAuthModalNotice] = useState<string | null>(null);
+  const [botLinks, setBotLinks] = useState<BotLinks | null>(null);
+  const pendingCartAfterAuthRef = useRef(false);
 
   const [audioEnabled, setAudioEnabled] = useState<boolean>(() => {
     try {
@@ -210,6 +218,9 @@ function AppShell({
     setDrinks(data.drinks);
     setSettings(data.settings);
     setSchedule(data.schedule);
+    if (data.botLinks) {
+      setBotLinks(data.botLinks);
+    }
     onDefaultWaitChanged(data.settings.waitMinutes);
     return data;
   }, [onDefaultWaitChanged]);
@@ -299,17 +310,28 @@ function AppShell({
       const detected = initMiniAppEnvironment();
       setPlatform(detected);
       const payload = getPlatformAuthPayload();
-      const hasToken = Boolean(getStoredSessionToken());
 
-      if (payload.platform === 'web' && hasToken) {
-        return { detected, authRes: null as { token: string; user: AuthUser } | null };
+      if (payload.platform === 'web') {
+        return {
+          detected,
+          authRes: null as { token: string; user: AuthUser } | null,
+          fallbackToCode: false,
+        };
       }
-      if (payload.platform !== 'web' && !payload.initData) {
-        return { detected, authRes: null as { token: string; user: AuthUser } | null };
+      if (!payload.initData) {
+        return {
+          detected,
+          authRes: null as { token: string; user: AuthUser } | null,
+          fallbackToCode: true,
+        };
       }
 
-      const authRes = await apiClient.authenticatePlatform(payload).catch(() => null);
-      return { detected, authRes };
+      try {
+        const authRes = await apiClient.authenticatePlatform(payload);
+        return { detected, authRes, fallbackToCode: false };
+      } catch {
+        return { detected, authRes: null as { token: string; user: AuthUser } | null, fallbackToCode: true };
+      }
     };
 
     const bootPromise = refreshBootstrap();
@@ -323,20 +345,23 @@ function AppShell({
         const detected = authOutcome?.detected || initMiniAppEnvironment();
         setPlatform(detected);
 
-        let activeAuthRes = authOutcome?.authRes || null;
-        if (!activeAuthRes && detected === 'web' && !boot.me) {
-          activeAuthRes = await apiClient.authenticatePlatform(getPlatformAuthPayload()).catch(() => null);
-          if (!active) return;
-        }
-
-        // Preserve role continuity on messenger launch: only accept boot.me when not switching platforms awkwardly,
-        // or when explicit staff/admin session exists in matching messenger.
+        const activeAuthRes = authOutcome?.authRes || null;
+        // Never trust bare browser/webview identity without verified initData or OTP cookie/token
         const matchingBootUser =
-          boot.me && (detected === 'web' || boot.me.platform === detected) ? boot.me : null;
+          boot.me &&
+          (detected === 'web' ||
+            (boot.me.platform === detected && !authOutcome?.fallbackToCode))
+            ? boot.me
+            : null;
         const activeUser = activeAuthRes?.user || matchingBootUser;
 
         if (activeAuthRes?.token) {
           setSessionToken(activeAuthRes.token);
+          setAuthModalNotice(null);
+        } else if (!activeUser && detected !== 'web' && authOutcome?.fallbackToCode) {
+          setAuthModalNotice(
+            'Не удалось автоматически подтвердить мини-приложение — войдите по 4-значному коду из бота',
+          );
         }
         setAuthUser(activeUser);
         setIsInitializing(false);
@@ -507,6 +532,9 @@ function AppShell({
           }
         } else if (msg.event === 'user:updated') {
           const updatedUser = (msg.payload as { user?: AuthUser })?.user;
+          if (authUserRef.current?.role === 'admin') {
+            setOrdersRefreshKey((k) => k + 1);
+          }
           if (updatedUser && authUserRef.current && updatedUser.id === authUserRef.current.id) {
             const prevRole = authUserRef.current.role;
             setAuthUser(updatedUser);
@@ -681,6 +709,47 @@ function AppShell({
   const closeCart = useCallback(() => setIsCartOpen(false), []);
   const closeMyOrders = useCallback(() => setIsMyOrdersOpen(false), []);
   const closeStaffLogin = useCallback(() => setIsStaffLoginOpen(false), []);
+  const closeAuthModal = useCallback(() => {
+    pendingCartAfterAuthRef.current = false;
+    setIsAuthModalOpen(false);
+  }, []);
+
+  const handleOpenAuthForCheckout = useCallback((notice?: string | null) => {
+    pendingCartAfterAuthRef.current = true;
+    if (notice !== undefined) {
+      setAuthModalNotice(notice);
+    }
+    setIsAuthModalOpen(true);
+  }, []);
+
+  const handleAuthCodeSuccess = useCallback(
+    (user: AuthUser, token: string) => {
+      setSessionToken(token);
+      setAuthUser(user);
+      setAuthModalNotice(null);
+      setIsAuthModalOpen(false);
+      void refreshMyOrders();
+      if (user.role === 'cook' || user.role === 'admin') {
+        void refreshKitchenOrders({ alertUnseenOnline: false });
+      }
+      if (pendingCartAfterAuthRef.current) {
+        pendingCartAfterAuthRef.current = false;
+        setIsCartOpen(true);
+      }
+    },
+    [refreshKitchenOrders, refreshMyOrders],
+  );
+
+  const handleLogout = useCallback(async () => {
+    await apiClient.logoutSession().catch(() => undefined);
+    setSessionToken('');
+    setAuthUser(null);
+    setMyOrders([]);
+    setKitchenOrders([]);
+    setOverdueOrderIds([]);
+    setActiveView('storefront');
+    setAuthModalNotice(null);
+  }, []);
 
   const handleRequestQuickAdd = useCallback((item: ShawarmaItem) => {
     setPendingAddition({
@@ -704,23 +773,28 @@ function AppShell({
 
   const handleSubmitCustomerOrder = async () => {
     const authPayload = getPlatformAuthPayload();
-    const needsAuthRefresh =
-      !getStoredSessionToken() ||
-      (authPayload.platform !== 'web' && authUser?.platform !== authPayload.platform);
-
-    if (needsAuthRefresh) {
-      if (authPayload.platform !== 'web' && !authPayload.initData) {
-        if (!authUser) {
-          throw new Error(
-            authPayload.platform === 'max'
-              ? 'Не получены данные авторизации MAX (initData). Откройте приложение заново через кнопку бота MAX.'
-              : 'Не получены данные авторизации Telegram (initData). Откройте приложение заново через кнопку бота.',
+    const isVerifiedCustomerSession = Boolean(
+      authUser && (authUser.platform === 'telegram' || authUser.platform === 'max'),
+    );
+    if (!isVerifiedCustomerSession) {
+      if (authPayload.platform !== 'web' && authPayload.initData) {
+        try {
+          const auth = await apiClient.authenticatePlatform(authPayload);
+          setSessionToken(auth.token);
+          setAuthUser(auth.user);
+        } catch {
+          handleOpenAuthForCheckout(
+            'Подпись мини-приложения не подтверждена — войдите по 4-значному коду из бота',
           );
+          return;
         }
       } else {
-        const auth = await apiClient.authenticatePlatform(authPayload);
-        setSessionToken(auth.token);
-        setAuthUser(auth.user);
+        handleOpenAuthForCheckout(
+          authPayload.platform !== 'web'
+            ? 'Подпись мини-приложения недоступна — войдите по 4-значному коду из бота'
+            : null,
+        );
+        return;
       }
     }
 
@@ -758,19 +832,26 @@ function AppShell({
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 401) {
         const retryAuthPayload = getPlatformAuthPayload();
-        if (retryAuthPayload.platform !== 'web' && !retryAuthPayload.initData) {
+        if (retryAuthPayload.platform !== 'web' && retryAuthPayload.initData) {
+          try {
+            const refreshed = await apiClient.authenticatePlatform(retryAuthPayload);
+            setSessionToken(refreshed.token);
+            setAuthUser(refreshed.user);
+            res = await apiClient.createOrder(orderPayload);
+          } catch {
+            setStoredSessionToken('');
+            setSessionToken('');
+            setAuthUser(null);
+            handleOpenAuthForCheckout('Сессия не подтверждена — войдите по 4-значному коду из бота');
+            return;
+          }
+        } else {
           setStoredSessionToken('');
           setSessionToken('');
-          throw new Error(
-            retryAuthPayload.platform === 'max'
-              ? 'Сессия MAX истекла или не подтверждена (401). Перезапустите мини-приложение из бота MAX.'
-              : 'Сессия Telegram истекла или не подтверждена (401). Перезапустите мини-приложение из бота.',
-          );
+          setAuthUser(null);
+          handleOpenAuthForCheckout('Сессия истекла — подтвердите вход 4-значным кодом из бота');
+          return;
         }
-        const refreshed = await apiClient.authenticatePlatform(retryAuthPayload);
-        setSessionToken(refreshed.token);
-        setAuthUser(refreshed.user);
-        res = await apiClient.createOrder(orderPayload);
       } else {
         throw error;
       }
@@ -923,12 +1004,18 @@ function AppShell({
           myOrdersCount={myOrders.length}
           activeOrdersCount={activeMyOrdersCount}
           role={role}
+          authUser={authUser}
           activeView={activeView}
           schedule={schedule}
           onSelectView={setActiveView}
           onOpenAbout={() => setIsAboutOpen(true)}
           onOpenCart={() => setIsCartOpen(true)}
           onOpenMyOrders={() => setIsMyOrdersOpen(true)}
+          onOpenAuth={() => {
+            pendingCartAfterAuthRef.current = false;
+            setIsAuthModalOpen(true);
+          }}
+          onLogout={() => void handleLogout()}
         />
 
         {pinnedReadyOrder && activeView === 'storefront' ? (
@@ -967,8 +1054,8 @@ function AppShell({
                 <div className="mx-4 mt-3 flex items-start gap-2.5 rounded-2xl border border-[#C8232C]/60 bg-[#C8232C]/15 px-3.5 py-2.5 text-[12.5px] text-[#FFB2B6]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF7A80]" aria-hidden="true" />
                   <span>
-                    Ваш профиль заблокирован
-                    {authUser.blockedReason ? `: ${authUser.blockedReason}` : '. Для уточнения свяжитесь с точкой.'}
+                    Ваш аккаунт заблокирован для оформления заказов
+                    {authUser.blockedReason ? ` (${authUser.blockedReason})` : ''}
                   </span>
                 </div>
               ) : activePauseCheck.paused ? (
@@ -1019,7 +1106,13 @@ function AppShell({
             <StickyCartBar
               totalItemsCount={meta.totalItemsCount}
               totalPriceRub={meta.totalPriceRub}
-              onOpenCart={() => setIsCartOpen(true)}
+              onOpenCart={() => {
+                if (authUser && (authUser.platform === 'telegram' || authUser.platform === 'max')) {
+                  setIsCartOpen(true);
+                } else {
+                  handleOpenAuthForCheckout();
+                }
+              }}
             />
           </>
         ) : activeView === 'kitchen' && (role === 'cook' || role === 'admin') ? (
@@ -1167,6 +1260,8 @@ function AppShell({
             settings={settings}
             authUser={authUser}
             onSubmitOrder={handleSubmitCustomerOrder}
+            onRequireAuth={() => handleOpenAuthForCheckout()}
+            onLogout={() => void handleLogout()}
             onClose={closeCart}
             onBrowseMenu={scrollToMenu}
           />
@@ -1182,6 +1277,15 @@ function AppShell({
             isOpen={isStaffLoginOpen}
             onLogin={handleAdminPasscodeLogin}
             onClose={closeStaffLogin}
+          />
+
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            defaultPlatform={platform === 'max' ? 'max' : 'telegram'}
+            botLinks={botLinks}
+            infoNotice={authModalNotice}
+            onSuccess={handleAuthCodeSuccess}
+            onClose={closeAuthModal}
           />
         </Suspense>
 

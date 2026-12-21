@@ -3,9 +3,90 @@ import { Router } from 'express';
 import { verifyMaxInitData, verifyTelegramInitData } from '../auth/platformVerify.mjs';
 import { signSessionToken } from '../auth/session.mjs';
 import { scrubSecrets } from '../config/secrets.mjs';
-import { requireAuth } from '../middleware/auth.mjs';
+import { SESSION_COOKIE_NAME, requireAuth } from '../middleware/auth.mjs';
 import { createRateLimiter } from '../middleware/security.mjs';
 import { getShopScheduleState } from '../services/shopSchedule.mjs';
+
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+
+function isHttpsRequest(req) {
+  const xfProto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req?.secure || xfProto === 'https');
+}
+
+function setSessionCookie(req, res, token) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${SESSION_TTL_SECONDS}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req, res) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+async function issuePersistentSession({ req, res, db, config, user, nowFn }) {
+  let tokenId = null;
+  if (typeof db.createAuthSession === 'function') {
+    const created = await db.createAuthSession({
+      userId: user.id,
+      platform: user.platform,
+      platformUserId: user.platformUserId,
+      username: user.username || '',
+      firstName: user.firstName || '',
+      ttlSeconds: SESSION_TTL_SECONDS,
+      now: nowFn(),
+    });
+    tokenId = created.tokenId;
+  }
+  const token = signSessionToken(
+    {
+      userId: user.id,
+      platform: user.platform,
+      platformUserId: user.platformUserId,
+      ...(tokenId ? { tokenId } : {}),
+    },
+    config.sessionSecret,
+    SESSION_TTL_SECONDS,
+  );
+  setSessionCookie(req, res, token);
+  return token;
+}
+
+function normalizeBotHandle(rawValue = '') {
+  const clean = String(rawValue || '').trim();
+  if (!clean || /^https?:\/\//i.test(clean)) return '';
+  return clean.replace(/^@+/, '');
+}
+
+function resolveBotLinks(config, getBotRunnerStatus) {
+  const runner = typeof getBotRunnerStatus === 'function' ? getBotRunnerStatus() : null;
+  const telegramUsername = normalizeBotHandle(
+    runner?.telegram?.username || config?.telegramBotUsername || '',
+  );
+  const maxUsername = normalizeBotHandle(
+    runner?.max?.username || config?.maxBotUsername || '',
+  );
+  return { telegramUsername, maxUsername };
+}
 
 function timingSafeTextEqual(a, b) {
   const hashA = crypto.createHash('sha256').update(String(a || '')).digest();
@@ -30,6 +111,11 @@ export function createPublicRoutes({
   const fallbackTs = String(config?.buildTimestamp || Date.now());
 
   const authRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
+  const authCodeRateLimiter = createRateLimiter({
+    windowMs: 5 * 60_000,
+    maxRequests: 20,
+    message: 'Слишком много попыток ввода кода, попробуйте чуть позже',
+  });
   const orderRateLimiter = createRateLimiter({
     windowMs: 60_000,
     maxRequests: 25,
@@ -127,10 +213,12 @@ export function createPublicRoutes({
         : Promise.resolve(null),
     ]);
     const schedule = getShopScheduleState(nowFn(), config.shop);
+    const botLinks = resolveBotLinks(config, getBotRunnerStatus);
     res.json({
       ...catalog,
       schedule,
       me: req.authUser || null,
+      botLinks,
       version: versionInfo?.version || `v.1.0.${fallbackTs}`,
       buildTimestamp: versionInfo?.buildTimestamp || fallbackTs,
     });
@@ -151,8 +239,69 @@ export function createPublicRoutes({
     res.status(204).end();
   });
 
+  router.post('/auth/challenge', authRateLimiter, async (req, res) => {
+    const requestedPlatform = String(req.body?.platform || '').toLowerCase();
+    const challenge = await db.createAuthChallenge({
+      platform: requestedPlatform === 'max' || requestedPlatform === 'telegram' ? requestedPlatform : '',
+      now: nowFn(),
+    });
+    const { telegramUsername, maxUsername } = resolveBotLinks(config, getBotRunnerStatus);
+    res.json({
+      challengeId: challenge.challengeId,
+      expiresAt: challenge.expiresAt,
+      telegramUsername,
+      maxUsername,
+      telegramDeepLink: telegramUsername
+        ? `https://t.me/${encodeURIComponent(telegramUsername)}?start=auth_${challenge.challengeId}`
+        : '',
+      maxDeepLink: maxUsername
+        ? `https://max.ru/${encodeURIComponent(maxUsername)}?start=auth_${challenge.challengeId}`
+        : '',
+    });
+  });
+
+  router.post('/auth/code/verify', authCodeRateLimiter, async (req, res) => {
+    const { platform = '', code = '', challengeId = '', platformUserId = '' } = req.body || {};
+    const result = await db.verifyAndConsumeLoginCode({
+      platform,
+      code,
+      challengeId,
+      platformUserId,
+      now: nowFn(),
+    });
+    if (!result.ok) {
+      return res.status(result.statusCode || 401).json({
+        error: result.error,
+        remainingAttempts: result.remainingAttempts,
+        exhausted: Boolean(result.exhausted),
+        expired: Boolean(result.expired),
+      });
+    }
+
+    const token = await issuePersistentSession({
+      req,
+      res,
+      db,
+      config,
+      user: result.user,
+      nowFn,
+    });
+    console.log(
+      `Auth OTP verified: platform=${result.user.platform} user=${result.user.platformUserId} role=${result.user.role}`,
+    );
+    return res.json({ token, user: result.user });
+  });
+
+  router.post('/auth/logout', async (req, res) => {
+    if (req.authTokenId && typeof db.revokeAuthSession === 'function') {
+      await db.revokeAuthSession(req.authTokenId, nowFn()).catch(() => false);
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
   router.post('/auth/session', authRateLimiter, async (req, res) => {
-    const { platform = 'web', initData = '', webUserId = '', firstName = '' } = req.body || {};
+    const { platform = 'web', initData = '' } = req.body || {};
     const normPlatform = String(platform).toLowerCase();
 
     let identity;
@@ -162,7 +311,10 @@ export function createPublicRoutes({
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Telegram auth error';
         console.warn(`Auth session failed: platform=telegram reason=${scrubSecrets(msg)}`);
-        return res.status(401).json({ error: `Ошибка авторизации Telegram: ${msg}` });
+        return res.status(401).json({
+          error: `Ошибка авторизации Telegram: ${msg}`,
+          fallbackToCode: true,
+        });
       }
     } else if (normPlatform === 'max') {
       try {
@@ -170,19 +322,20 @@ export function createPublicRoutes({
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'MAX auth error';
         console.warn(`Auth session failed: platform=max reason=${scrubSecrets(msg)}`);
-        return res.status(401).json({ error: `Ошибка авторизации MAX: ${msg}` });
+        return res.status(401).json({
+          error: `Ошибка авторизации MAX: ${msg}`,
+          fallbackToCode: true,
+        });
       }
     } else {
-      const safeId = String(webUserId || crypto.randomUUID()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-      identity = {
-        platformUserId: safeId || crypto.randomUUID(),
-        firstName: String(firstName || 'Гость сайта').slice(0, 80),
-        username: '',
-      };
+      return res.status(401).json({
+        error: 'Для входа в браузере подтвердите аккаунт кодом через Telegram или MAX',
+        fallbackToCode: true,
+      });
     }
 
     const user = await db.upsertPlatformUser({
-      platform: normPlatform === 'telegram' || normPlatform === 'max' ? normPlatform : 'web',
+      platform: normPlatform,
       platformUserId: identity.platformUserId,
       firstName: identity.firstName,
       username: identity.username,
@@ -190,14 +343,7 @@ export function createPublicRoutes({
 
     console.log(`Auth session: platform=${user.platform} user=${user.platformUserId} role=${user.role}`);
 
-    const token = signSessionToken(
-      {
-        userId: user.id,
-        platform: user.platform,
-        platformUserId: user.platformUserId,
-      },
-      config.sessionSecret,
-    );
+    const token = await issuePersistentSession({ req, res, db, config, user, nowFn });
 
     return res.json({ token, user });
   });
@@ -220,14 +366,7 @@ export function createPublicRoutes({
     });
     hub?.syncUserSession?.(user);
 
-    const token = signSessionToken(
-      {
-        userId: user.id,
-        platform: user.platform,
-        platformUserId: user.platformUserId,
-      },
-      config.sessionSecret,
-    );
+    const token = await issuePersistentSession({ req, res, db, config, user, nowFn });
 
     return res.json({ token, user });
   });
@@ -241,6 +380,12 @@ export function createPublicRoutes({
   });
 
   router.post('/orders', requireAuth, orderRateLimiter, async (req, res) => {
+    if (req.authUser.platform !== 'telegram' && req.authUser.platform !== 'max') {
+      return res.status(401).json({
+        error: 'Для оформления заказа подтвердите аккаунт через Telegram или MAX',
+      });
+    }
+
     const {
       customerName = '',
       phone = '',
@@ -270,6 +415,7 @@ export function createPublicRoutes({
       platformUserId: req.authUser.platformUserId,
       userId: req.authUser.id,
       customerName: cleanName || req.authUser.savedName || req.authUser.firstName,
+      customerUsername: req.authUser.username || '',
       phone: phone || req.authUser.phone || '',
       fulfillment,
       paymentMethod,

@@ -662,6 +662,7 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       assert.deepEqual(stockAfterIssue1, stockAfterReady1, 'Issue must NEVER double-deduct stock');
 
       // Cancel Order with Reason -> status Cancelled in C, bot notice with reason, stock untouched
+      env.advanceMs(16 * 60_000);
       const stockBeforeCancel = await env.stockSnapshot();
       await sessionC.page.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
       await sessionC.page.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
@@ -712,8 +713,9 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       env.assertNoCollectedErrors('Block 3');
 
       // =========================================================================
-      // BLOCK 4: Autofill, Repeat Order, Active Limit (2), Online Pause, Blacklist
+      // BLOCK 4: Autofill, Repeat Order, Active Limit (1) & 15m Cooldown, Online Pause, Blacklist
       // =========================================================================
+      env.advanceMs(16 * 60_000);
       // Repeat order from history -> autofill + modified items in Cart
       await sessionC.page.getByRole('button', { name: /Мои заказы/ }).click();
       const histDlg = sessionC.page.getByRole('dialog', { name: 'Мои заказы' });
@@ -727,34 +729,42 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       await repeatCart.getByText('910 ₽').waitFor();
       await repeatCart.getByText(/Без маринованного лука/).waitFor();
 
-      // Active orders limit: submit 1 (repeated) + 2, try 3rd -> blocked
+      // Active orders limit: 1 active order passes, 2nd active order -> 409 conflict
       await repeatCart.getByRole('button', { name: 'Подтвердить заказ' }).click();
       await sessionC.page.getByRole('dialog', { name: /Заказ передан повару/ }).getByRole('button', { name: 'Вернуться в меню' }).click();
 
-      await sessionC.page.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
-      await sessionC.page.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
-      await sessionC.page.getByRole('button', { name: /Открыть корзину/ }).click();
-      await sessionC.page.getByRole('button', { name: 'Подтвердить заказ' }).click();
-      await sessionC.page.getByRole('dialog', { name: /Заказ передан повару/ }).getByRole('button', { name: 'Вернуться в меню' }).click();
-
-      // 3rd active order must fail cleanly with explicit UI & 409 message
+      // 2nd active order must fail cleanly with explicit UI & 409 message
       await sessionC.page.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
       await sessionC.page.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
       await sessionC.page.getByRole('button', { name: /Открыть корзину/ }).click();
       await env.expectHttpStatus([409], async () => {
         await sessionC.page.getByRole('button', { name: 'Подтвердить заказ' }).click();
-        await sessionC.page.getByText(/У вас уже 2 активных заказа/i).waitFor({ timeout: 5000 });
+        await sessionC.page.getByText(/активн/i).first().waitFor({ timeout: 5000 });
       });
       await sessionC.page.getByRole('button', { name: 'Очистить корзину' }).click();
       await sessionC.page.getByRole('button', { name: 'Закрыть корзину' }).click();
 
-      // Cancel those 2 active orders via Cook so client starts fresh
+      // Cancel active order via Cook so client hits 15-minute cooldown check
       while ((await sessionB.page.locator('article').filter({ hasText: /Алексей Клиент/ }).count()) > 0) {
         const cCard = sessionB.page.locator('article').filter({ hasText: /Алексей Клиент/ }).first();
         await cCard.getByRole('button', { name: 'Отменить' }).click();
         await cCard.getByRole('button', { name: 'Да, отменить' }).click();
         await sessionB.page.waitForTimeout(150);
       }
+
+      // 15-minute cooldown check: ordering immediately after recent order must return 429
+      await sessionC.page.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
+      await sessionC.page.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
+      await sessionC.page.getByRole('button', { name: /Открыть корзину/ }).click();
+      await env.expectHttpStatus([429], async () => {
+        await sessionC.page.getByRole('button', { name: 'Подтвердить заказ' }).click();
+        await sessionC.page.getByText(/Подождите ещё|минут/i).first().waitFor({ timeout: 5000 });
+      });
+      await sessionC.page.getByRole('button', { name: 'Очистить корзину' }).click();
+      await sessionC.page.getByRole('button', { name: 'Закрыть корзину' }).click();
+
+      // Advance past 15-minute cooldown before continuing pause & blacklist checks
+      env.advanceMs(16 * 60_000);
 
       // Online Pause (Завал) -> Session C blocked + API 423 + Window order works -> Resume
       const pausePanelB = sessionB.page.locator('div.rounded-2xl').filter({ hasText: 'Онлайн-приём открыт' }).first();
@@ -806,7 +816,7 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       await custCard.getByPlaceholder(/Причина блокировки/i).fill('Ложный заказ QA');
       await custCard.getByRole('button', { name: 'Подтвердить блок' }).click();
 
-      await sessionC.page.getByText(/Ваш профиль заблокирован/i).waitFor({ timeout: 5000 });
+      await sessionC.page.getByText(/Ваш аккаунт заблокирован для оформления заказов/i).waitFor({ timeout: 5000 });
       await env.expectHttpStatus([403], async () => {
         const blockedStatus = await sessionC.page.evaluate(async () => {
           const token = window.localStorage.getItem('lyubo_session_token') || '';
@@ -826,7 +836,7 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
         assert.equal(blockedStatus, 403);
       });
       await sessionA.page.getByRole('button', { name: /Разблокировать/i }).first().click();
-      await sessionC.page.getByText(/Ваш профиль заблокирован/i).waitFor({ state: 'detached', timeout: 5000 });
+      await sessionC.page.getByText(/Ваш аккаунт заблокирован для оформления заказов/i).waitFor({ state: 'detached', timeout: 5000 });
 
       await sessionC.page.getByRole('button', { name: /Открыть корзину/ }).click();
       await sessionC.page.getByRole('button', { name: 'Подтвердить заказ' }).click();
@@ -889,6 +899,7 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
 
       // Admin Cash / BlackBox / Backups / Shift Close & Stale Ready Watchdog
       // First create an active order and mark it 'ready' (NOT 'issued') so closeShift/watchdog test covers auto-archive
+      env.advanceMs(16 * 60_000);
       await sessionC.page.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
       await sessionC.page.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
       await sessionC.page.getByRole('button', { name: /Открыть корзину/ }).click();
@@ -1213,6 +1224,258 @@ describe('MAX + Telegram Resilience, Blocked SDK, Admin Safe-Area Nav, ID Isolat
       await maxAdminPage.getByTestId('staff-role-nav').getByRole('button', { name: 'Админка' }).click();
       await maxAdminPage.getByRole('heading', { name: 'Панель владельца' }).waitFor({ timeout: 4000 });
       assert.deepEqual(maxAdminErrors, [], 'No pageerror on MAX Admin session');
+    } finally {
+      for (const ctx of contexts) {
+        await ctx.close().catch(() => {});
+      }
+      await browser.close().catch(() => {});
+      await runtime.close().catch(() => {});
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('authenticates web users via TG & MAX OTP codes, preserves localStorage cart & HttpOnly cookie across reload, handles logout/switch & block toggle, and rejects tampered initData', async () => {
+    ensureFrontendBuilt();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-otp-e2e-'));
+    const dbPath = path.join(dir, 'otp-e2e.db');
+    const tgToken = 'tg-otp-e2e-token';
+    const maxToken = 'max-otp-e2e-token';
+    let nowMs = new Date('2026-12-17T06:00:00Z').getTime();
+    const tgCalls = [];
+    const maxCalls = [];
+
+    const otpSpyFetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      const parsedBody = init.body ? JSON.parse(String(init.body)) : null;
+      if (urlStr.includes('api.telegram.org')) {
+        const m = urlStr.match(/\/bot[^/]+\/([^/?]+)/);
+        tgCalls.push({
+          method: m ? m[1] : 'unknown',
+          chatId: parsedBody?.chat_id !== undefined ? String(parsedBody.chat_id) : null,
+          text: typeof parsedBody?.text === 'string' ? parsedBody.text : '',
+          body: parsedBody,
+        });
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { ok: true, result: { message_id: tgCalls.length } };
+          },
+          async text() {
+            return JSON.stringify({ ok: true, result: { message_id: tgCalls.length } });
+          },
+        };
+      }
+      if (urlStr.includes('platform-api.max.ru')) {
+        const u = new URL(urlStr);
+        maxCalls.push({
+          method: init.method || 'GET',
+          path: u.pathname,
+          userId: u.searchParams.get('user_id'),
+          text: typeof parsedBody?.text === 'string' ? parsedBody.text : '',
+          body: parsedBody,
+        });
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { message: { body: { mid: `max-mid-${maxCalls.length}` } } };
+          },
+          async text() {
+            return JSON.stringify({ message: { body: { mid: `max-mid-${maxCalls.length}` } } });
+          },
+        };
+      }
+      throw new Error(`Unexpected fetch in OTP E2E: ${urlStr}`);
+    };
+
+    const server = http.createServer();
+    const runtime = await createServerApp({
+      server,
+      config: {
+        port: 0,
+        dataDir: dir,
+        databaseUrl: `file:${dbPath}`,
+        sessionSecret: 'otp-e2e-session-secret',
+        adminPasscode: 'otp-e2e-pass-26',
+        adminIds: parseAdminIds('telegram:100,max:888'),
+        telegramBotToken: tgToken,
+        telegramBotUsername: 'lyubo_e2e_tg_bot',
+        maxBotToken: maxToken,
+        maxBotUsername: 'lyubo_e2e_max_bot',
+        maxApiBase: 'https://platform-api.max.ru',
+        miniAppUrl: 'http://127.0.0.1/',
+        publicUrl: 'http://127.0.0.1',
+        botWebhookSecret: 'otp-e2e-hook',
+        telegramWebhookSecret: 'otp-e2e-tg-hook',
+        maxWebhookSecret: 'otp-e2e-max-hook',
+        botMode: 'none',
+        shop: { openHour: 10, closeHour: 21, cutoffMinutes: 20, timezone: 'Asia/Novokuznetsk' },
+      },
+      fetchFn: otpSpyFetch,
+      nowFn: () => new Date(nowMs),
+      serveStatic: true,
+      frontendDistDir: FRONTEND_DIST_DIR,
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const browser = await launchBrowser();
+    const contexts = [];
+
+    const waitForCall = async (arr, pred, timeoutMs = 2500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const hit = arr.find(pred);
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return null;
+    };
+
+    try {
+      // 1. Web user adds item to cart BEFORE auth -> checkout opens AuthModal -> TG OTP -> cart & HttpOnly cookie survive reload -> place order!
+      const webCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      contexts.push(webCtx);
+      const webPage = await webCtx.newPage();
+      const webErrors = [];
+      webPage.on('pageerror', (e) => webErrors.push(e.message));
+      await webPage.route('**/*st.max.ru*/**', (route) => route.abort());
+      await webPage.route('**/*fonts.googleapis.com*/**', (route) => route.abort());
+      await webPage.route('**/*fonts.gstatic.com*/**', (route) => route.abort());
+
+      await webPage.goto(`${baseUrl}/?platform=web`, { waitUntil: 'networkidle' });
+      await webPage.getByRole('button', { name: 'Войти через Telegram или MAX' }).waitFor();
+
+      // Add item while unauthenticated
+      await webPage.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
+      await webPage.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
+
+      // Open cart -> click 'Оформить заказ' -> AuthModal appears (cart kept intact)
+      await webPage.getByRole('button', { name: /Открыть корзину, товаров: 1/ }).click();
+      const guestCartDlg = webPage.getByRole('dialog', { name: 'Ваш заказ' });
+      await guestCartDlg.waitFor();
+      await guestCartDlg.getByRole('button', { name: 'Оформить заказ' }).click();
+
+      const authDlg = webPage.getByRole('dialog', { name: 'Быстрый вход по коду' });
+      await authDlg.waitFor({ timeout: 4000 });
+      const tgLinkHref = await authDlg.getByRole('link', { name: /Открыть бота Telegram/ }).getAttribute('href');
+      assert.ok(tgLinkHref && tgLinkHref.includes('https://t.me/lyubo_e2e_tg_bot?start=auth_'), `Unexpected TG deep-link: ${tgLinkHref}`);
+      const tgChallengeId = new URL(tgLinkHref).searchParams.get('start').replace(/^auth_/, '');
+
+      // Simulate user sending /start auth_<challengeId> to Telegram bot
+      tgCalls.length = 0;
+      const hookRes = await fetch(`${baseUrl}/api/webhooks/telegram/otp-e2e-tg-hook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          update_id: 95001,
+          message: { chat: { id: 7777 }, from: { id: 7777, first_name: 'Веб Клиент', username: 'web_client_77' }, text: `/start auth_${tgChallengeId}` },
+        }),
+      });
+      assert.equal(hookRes.status, 200);
+      const otpMsg = await waitForCall(tgCalls, (c) => c.chatId === '7777' && /\d{4}/.test(c.text));
+      assert.ok(otpMsg, 'Telegram bot must send 4-digit OTP code');
+      const tgOtpCode = otpMsg.text.match(/(\d{4})/)[1];
+
+      // Submit real 4-digit OTP code -> AuthModal closes and CartSheet resumes!
+      await authDlg.locator('#auth-otp-code').fill(tgOtpCode);
+      await authDlg.getByRole('button', { name: 'Подтвердить и продолжить' }).click();
+      await authDlg.waitFor({ state: 'detached', timeout: 4000 });
+
+      const resumedCart = webPage.getByRole('dialog', { name: 'Ваш заказ' });
+      await resumedCart.waitFor({ timeout: 4000 });
+      await resumedCart.getByText('Любо-Классика').waitFor();
+      await resumedCart.getByRole('button', { name: 'Закрыть корзину' }).click();
+
+      // Verify HttpOnly session cookie exists, wipe localStorage token ONLY, and reload -> BOTH auth session AND localStorage cart survive!
+      const cookiesAfterAuth = await webCtx.cookies();
+      const sessionCookie = cookiesAfterAuth.find((c) => c.name === 'lyubo_session');
+      assert.ok(sessionCookie && sessionCookie.httpOnly, 'HttpOnly lyubo_session cookie must be set');
+
+      await webPage.evaluate(() => window.localStorage.removeItem('lyubo_session_token'));
+      await webPage.reload({ waitUntil: 'networkidle' });
+
+      const strip = webPage.getByTestId('account-status-strip');
+      await strip.waitFor({ timeout: 4000 });
+      await strip.getByText(/Telegram/).waitFor();
+      await strip.getByText(/@web_client_77/).waitFor();
+      await webPage.getByRole('button', { name: /Открыть корзину, товаров: 1/ }).click();
+
+      // Authenticated TG client places order (without phone needed) -> owner TG bot receives @username + ID + inline block toggle
+      tgCalls.length = 0;
+      await webPage.getByRole('dialog', { name: 'Ваш заказ' }).getByRole('button', { name: 'Подтвердить заказ' }).click();
+      const okDlg = webPage.getByRole('dialog', { name: /Заказ передан повару/ });
+      await okDlg.waitFor({ timeout: 4000 });
+      await okDlg.getByRole('button', { name: 'Вернуться в меню' }).click();
+
+      await runtime.notifications.drain(3000);
+      const ownerNotice = await waitForCall(tgCalls, (c) => c.chatId === '100' && /7777/.test(c.text));
+      assert.ok(ownerNotice, 'Owner TG must receive order notification');
+      assert.match(ownerNotice.text, /@web_client_77/);
+      assert.match(ownerNotice.text, /ID:\s*7777/);
+      const blockBtn = (ownerNotice.body?.reply_markup?.inline_keyboard?.flat() || []).find((b) =>
+        String(b.callback_data || '').endsWith(':toggle_block'),
+      );
+      assert.ok(blockBtn && /Заблокировать клиента/.test(blockBtn.text), 'Owner notification must include toggle_block button');
+
+      // Add another item, logout via 'Выйти / сменить' -> verify cart stays and user can switch to MAX OTP
+      await webPage.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
+      await webPage.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
+
+      await webPage.getByRole('button', { name: 'Выйти или сменить аккаунт' }).click();
+      await webPage.getByRole('button', { name: 'Войти через Telegram или MAX' }).waitFor({ timeout: 4000 });
+      await webPage.getByRole('button', { name: /Открыть корзину, товаров: 1/ }).waitFor();
+
+      await webPage.getByRole('button', { name: 'Войти через Telegram или MAX' }).click();
+      const switchDlg = webPage.getByRole('dialog', { name: 'Быстрый вход по коду' });
+      await switchDlg.waitFor();
+      await switchDlg.getByRole('tab', { name: 'MAX' }).click();
+      const maxLinkHref = await switchDlg.getByRole('link', { name: /Открыть бота MAX/ }).getAttribute('href');
+      assert.ok(maxLinkHref && maxLinkHref.includes('https://max.ru/lyubo_e2e_max_bot?start=auth_'), `Unexpected MAX deep-link: ${maxLinkHref}`);
+      const maxChallengeId = new URL(maxLinkHref).searchParams.get('start').replace(/^auth_/, '');
+
+      maxCalls.length = 0;
+      await fetch(`${baseUrl}/api/webhooks/max/otp-e2e-max-hook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          update_type: 'bot_started',
+          payload: `auth_${maxChallengeId}`,
+          chat_id: 8888,
+          user: { user_id: 8888, name: 'Веб Макс', username: 'web_max_88' },
+        }),
+      });
+      const maxOtpMsg = await waitForCall(maxCalls, (c) => c.userId === '8888' && /\d{4}/.test(c.text));
+      assert.ok(maxOtpMsg, 'MAX bot must send 4-digit OTP code');
+      const maxOtpCode = maxOtpMsg.text.match(/(\d{4})/)[1];
+
+      await switchDlg.locator('#auth-otp-code').fill(maxOtpCode);
+      await switchDlg.getByRole('button', { name: 'Подтвердить и продолжить' }).click();
+      await switchDlg.waitFor({ state: 'detached', timeout: 4000 });
+      await webPage.getByTestId('account-status-strip').getByText(/@web_max_88/).waitFor({ timeout: 4000 });
+      assert.deepEqual(webErrors, [], 'No pageerror during Web OTP E2E flow');
+
+      // 2. Mini App with tampered initData falls back safely to unauthenticated/OTP mode
+      const tamperedCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      contexts.push(tamperedCtx);
+      const tamperedPage = await tamperedCtx.newPage();
+      await tamperedPage.route('**/*st.max.ru*/**', (route) => route.abort());
+      await tamperedPage.route('**/*fonts.googleapis.com*/**', (route) => route.abort());
+      await tamperedPage.route('**/*fonts.gstatic.com*/**', (route) => route.abort());
+
+      const badInitData = buildSignedInitData('wrong-bot-token', { id: 9999, first_name: 'Спуфер' });
+      await tamperedPage.goto(`${baseUrl}/#tgWebAppData=${encodeURIComponent(badInitData)}`, { waitUntil: 'networkidle' });
+      assert.equal(await tamperedPage.getByTestId('account-status-strip').count(), 0);
+      await tamperedPage.getByRole('button', { name: 'Войти через Telegram или MAX' }).waitFor();
+
+      await tamperedPage.locator('article').filter({ hasText: 'Любо-Классика' }).first().getByRole('button', { name: /В корзину/ }).click();
+      await tamperedPage.getByRole('alertdialog').getByRole('button', { name: 'Да, добавить' }).click();
+      await tamperedPage.getByRole('button', { name: /Открыть корзину, товаров: 1/ }).click();
+      await tamperedPage.getByRole('dialog', { name: 'Ваш заказ' }).getByRole('button', { name: 'Оформить заказ' }).click();
+      await tamperedPage.getByRole('dialog', { name: 'Быстрый вход по коду' }).waitFor({ timeout: 4000 });
     } finally {
       for (const ctx of contexts) {
         await ctx.close().catch(() => {});

@@ -196,7 +196,7 @@ describe('apiClient tunnel resilience', () => {
 
     // 4. 409 Conflict (active orders cap)
     globalThis.fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ error: 'У вас уже 2 активных заказа' }), {
+      new Response(JSON.stringify({ error: 'У вас уже есть активный заказ' }), {
         status: 409,
         headers: { 'Content-Type': 'application/json' },
       }),
@@ -213,6 +213,33 @@ describe('apiClient tunnel resilience', () => {
       throw new Error('should reject');
     } catch (err) {
       expect(classifyApiError(err).kind).toBe('conflict');
+    }
+
+    // 4b. 429 Too Many Requests (15-min cooldown) — must NEVER retry POST /api/orders
+    const cooldownFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: 'Можно оформлять не чаще 1 заказа в 15 минут. Подождите ещё 14 мин.' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = cooldownFetch as typeof fetch;
+    try {
+      await apiClient.createOrder({
+        phone: '89991112233',
+        fulfillment: 'pickup',
+        paymentMethod: 'cash',
+        requestedWaitMinutes: 15,
+        comment: '',
+        idempotencyKey: 'cooldown-no-retry',
+        items: [{ kind: 'shawarma', itemId: 'lyubo-klassika', quantity: 1, addonIds: [], removedIngredients: [] }],
+      });
+      throw new Error('should reject');
+    } catch (err) {
+      const c = classifyApiError(err);
+      expect(c.kind).toBe('conflict');
+      expect(c.status).toBe(429);
+      expect(c.message).toMatch(/15 минут/);
+      expect(cooldownFetch).toHaveBeenCalledTimes(1);
     }
 
     // 5. Non-JSON HTML 404 from misconfigured host (must NOT claim "Нет связи с сервером")
@@ -295,6 +322,86 @@ describe('apiClient tunnel resilience', () => {
       expect(resolveApiBaseUrl()).toBe('https://shayrma-viktor1993.msk1.amvera.tech');
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('issues OTP challenge, verifies code with credentials: include, and clears session on logout', async () => {
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal('window', {
+      location: {
+        origin: 'https://shayrma-viktor1993.msk1.amvera.tech',
+        hostname: 'shayrma-viktor1993.msk1.amvera.tech',
+        search: '',
+      },
+      sessionStorage: createMemoryStorage(),
+      localStorage: createMemoryStorage(),
+    });
+
+    try {
+      const challengeFetch = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            challengeId: 'cid-abc',
+            expiresAt: '2026-12-21T10:05:00.000Z',
+            telegramUsername: 'lyubo_tg_bot',
+            maxUsername: 'lyubo_max_bot',
+            telegramDeepLink: 'https://t.me/lyubo_tg_bot?start=auth_cid-abc',
+            maxDeepLink: 'https://max.ru/lyubo_max_bot?start=auth_cid-abc',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      globalThis.fetch = challengeFetch as typeof fetch;
+
+      const challenge = await apiClient.createAuthChallenge('telegram');
+      expect(challenge.challengeId).toBe('cid-abc');
+      expect(challenge.telegramDeepLink).toContain('auth_cid-abc');
+      const [challengeUrl, challengeInit] = challengeFetch.mock.calls[0];
+      expect(String(challengeUrl)).toBe('/api/auth/challenge');
+      expect(challengeInit?.credentials).toBe('include');
+
+      const verifyFetch = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            token: 'otp-session-jwt',
+            user: { id: 10, platform: 'max', platformUserId: '555', firstName: 'Тест', role: 'guest' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      globalThis.fetch = verifyFetch as typeof fetch;
+
+      const verified = await apiClient.verifyAuthCode({
+        platform: 'max',
+        code: '4821',
+        challengeId: 'cid-abc',
+      });
+      expect(verified.token).toBe('otp-session-jwt');
+      expect(window.localStorage.getItem('lyubo_session_token')).toBe('otp-session-jwt');
+      const [verifyUrl, verifyInit] = verifyFetch.mock.calls[0];
+      expect(String(verifyUrl)).toBe('/api/auth/code/verify');
+      expect(verifyInit?.credentials).toBe('include');
+
+      const logoutFetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      );
+      globalThis.fetch = logoutFetch as typeof fetch;
+      await apiClient.logoutSession();
+      expect(window.localStorage.getItem('lyubo_session_token')).toBeNull();
+      const [logoutUrl, logoutInit] = logoutFetch.mock.calls[0];
+      expect(String(logoutUrl)).toBe('/api/auth/logout');
+      expect(logoutInit?.credentials).toBe('include');
+
+      // Logout still clears stored token even if request fails
+      window.localStorage.setItem('lyubo_session_token', 'stale-token');
+      globalThis.fetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: 'Server error' }), { status: 500, headers: { 'Content-Type': 'application/json' } }),
+      ) as typeof fetch;
+      await expect(apiClient.logoutSession()).rejects.toThrow();
+      expect(window.localStorage.getItem('lyubo_session_token')).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+      vi.unstubAllGlobals();
     }
   });
 });
