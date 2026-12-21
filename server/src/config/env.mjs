@@ -158,6 +158,7 @@ export function readServerConfig(env = process.env) {
       .filter(Boolean),
     devMode: env.DEV_MODE === 'true',
     buildTimestamp: env.BUILD_TIMESTAMP || String(Date.now()),
+    notificationTimeoutMs: Number.parseInt(env.NOTIFICATION_TIMEOUT_MS || '9000', 10) || 9000,
     shop: {
       openHour: Number.isFinite(openHour) ? openHour : 10,
       closeHour: Number.isFinite(closeHour) ? closeHour : 21,

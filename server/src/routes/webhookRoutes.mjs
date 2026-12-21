@@ -98,7 +98,7 @@ export function createBotUpdateHandler({
         const base = (config.maxApiBase || 'https://platform-api.max.ru').replace(/\/+$/, '');
         maxMeLookupPromise = fetchFn(`${base}/me`, {
           headers: { Authorization: config.maxBotToken },
-          signal: AbortSignal.timeout(3500),
+          signal: AbortSignal.timeout(8000),
         })
           .then(async (res) => (res.ok ? res.json().catch(() => null) : null))
           .then((me) => {
@@ -133,7 +133,7 @@ export function createBotUpdateHandler({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(8000),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || data?.ok === false) {
@@ -158,7 +158,7 @@ export function createBotUpdateHandler({
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
@@ -249,6 +249,7 @@ export function createBotUpdateHandler({
     const ts = update.timestamp || update.message?.timestamp || '';
     if (cbId) return `max:cb:${cbId}`;
     if (mid) return `max:msg:${mid}`;
+    if (update.update_type === 'message_created' && uid && ts) return `max:msg:${uid}:${ts}`;
     if (update.update_type === 'bot_started' && uid && ts) return `max:start:${uid}:${ts}`;
     return '';
   }
@@ -383,7 +384,7 @@ export function createBotUpdateHandler({
       console.log(
         `MAX update=${update.update_type} user=${userObj?.user_id || target.chatId} open_app_status=${openAppRes.status}`,
       );
-      if (!openAppRes.ok && config.miniAppUrl) {
+      if (openAppRes.status >= 400 && openAppRes.status < 500 && config.miniAppUrl) {
         const fallbackUrl = appendVersionParam(config.miniAppUrl, versionTag);
         const linkRes = await sendMax('POST', `/messages?${query}`, {
           text: WELCOME_TEXT,

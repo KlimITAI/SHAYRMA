@@ -149,7 +149,14 @@ export async function createServerApp({
   const startupCheck = blackBox.verifyStartupStockIntegrity(currentIngredients);
 
   const hub = createWsHub({ server, db, config });
-  const notifications = createNotificationService({ db, config, fetchFn });
+  const notifications = createNotificationService({
+    db,
+    config,
+    fetchFn,
+    ...(config.botMode !== 'none' && config.notificationTimeoutMs
+      ? { requestTimeoutMs: config.notificationTimeoutMs }
+      : {}),
+  });
   const backupService = createBackupService({
     db,
     dataDir,

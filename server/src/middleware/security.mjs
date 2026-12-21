@@ -41,6 +41,11 @@ export function gzipCompressionMiddleware(minBytes = 1024) {
     const origWrite = res.write.bind(res);
     const chunks = [];
     let bypassed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        chunks.length = 0;
+      }
+    });
 
     const shouldCompressType = () => {
       const ct = String(res.getHeader('Content-Type') || '').toLowerCase();

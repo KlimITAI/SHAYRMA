@@ -8,6 +8,6 @@ build:
   additionalCommands: npm run build
 
 run:
-  command: npm start
+  command: node server/src/index.mjs
   persistenceMount: /data
   containerPort: 3001

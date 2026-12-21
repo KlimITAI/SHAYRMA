@@ -7,9 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocket } from 'ws';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createServerApp } from '../src/app.mjs';
 import { parseAdminIds } from '../src/config/env.mjs';
 import { openSqlAdapter } from '../src/db/dialect.mjs';
+import { createBotUpdateHandler } from '../src/routes/webhookRoutes.mjs';
 import { startBotWorkers } from '../src/services/botRunner.mjs';
 
 function buildSignedInitData(botToken, userObj) {
@@ -893,6 +896,129 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
       assert.equal(st.max.mode, 'webhook');
     } finally {
       workers.stop();
+    }
+  });
+
+  it('prevents duplicate MAX fallback links on timeout while falling back cleanly on 400 and deduping timestamped messages', async () => {
+    const calls = [];
+    const upsertCalls = [];
+    const makeHandler = (sendMode) =>
+      createBotUpdateHandler({
+        db: {
+          async upsertPlatformUser(u) {
+            upsertCalls.push(u);
+            return { ...u, id: 1, role: 'guest' };
+          },
+        },
+        config: {
+          botMode: 'webhook',
+          publicUrl: 'https://shayrma-viktor1993.msk1.amvera.tech',
+          miniAppUrl: 'https://shayrma-viktor1993.msk1.amvera.tech',
+          maxBotToken: 'max-tok',
+          maxApiBase: 'https://platform-api.max.ru',
+          buildTimestamp: '123456',
+        },
+        orderService: {},
+        notifications: { clearBlockedRecipient() {} },
+        maxBotContext: { appTarget: 'se1000009221_bot', contactId: 640032598 },
+        fetchFn: async (url, init = {}) => {
+          const body = init.body ? JSON.parse(String(init.body)) : null;
+          calls.push({ url: String(url), body });
+          if (sendMode === 'timeout_first' && body?.attachments?.[0]?.payload?.buttons?.[0]?.[0]?.type === 'open_app') {
+            const err = new Error('The operation was aborted due to timeout');
+            err.name = 'TimeoutError';
+            throw err;
+          }
+          if (sendMode === 'reject_400' && body?.attachments?.[0]?.payload?.buttons?.[0]?.[0]?.type === 'open_app') {
+            return { ok: false, status: 400, text: async () => 'Invalid open_app' };
+          }
+          return { ok: true, status: 200, text: async () => '{}' };
+        },
+      });
+
+    // 1. Timeout on open_app (status=0) must NOT spam fallback link, AND missing mid still dedups by uid+ts
+    const hTimeout = makeHandler('timeout_first');
+    const msgUpdate = {
+      update_type: 'message_created',
+      timestamp: 1797840000000,
+      message: {
+        sender: { user_id: 63516058, name: 'Test', is_bot: false },
+        recipient: { chat_id: 63516058 },
+        body: { text: '/start' },
+      },
+    };
+    await hTimeout.handleMaxUpdate(msgUpdate);
+    await hTimeout.handleMaxUpdate(msgUpdate); // duplicate without mid -> ignored
+    assert.equal(calls.length, 1, 'Expected single open_app attempt without duplicate fallback link on timeout or retry');
+
+    // 2. Explicit 400 rejection on open_app MUST trigger fallback link cleanly
+    calls.length = 0;
+    const h400 = makeHandler('reject_400');
+    await h400.handleMaxUpdate({
+      update_type: 'message_created',
+      message: {
+        sender: { user_id: 63516058, name: 'Test', is_bot: false },
+        recipient: { chat_id: 63516058 },
+        body: { mid: 'm-400-1', text: '/start' },
+      },
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].body.attachments[0].payload.buttons[0][0].type, 'link');
+  });
+
+  it('starts server/src/index.mjs directly from repo root (Amvera PID 1 entrypoint), serves /api/health telemetry, and shuts down cleanly', async () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-pid1-'));
+    // Find free ephemeral port first
+    const probeServer = http.createServer();
+    await new Promise((r) => probeServer.listen(0, '127.0.0.1', r));
+    const port = probeServer.address().port;
+    await new Promise((r) => probeServer.close(r));
+
+    const child = spawn(process.execPath, ['server/src/index.mjs'], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        DATA_DIR: tmpDir,
+        DATABASE_URL: `file:${path.join(tmpDir, 'pid1.db')}`,
+        BOT_MODE: 'none',
+        SESSION_SECRET: 'pid1-test-secret',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let logs = '';
+    child.stdout.on('data', (d) => { logs += d.toString(); });
+    child.stderr.on('data', (d) => { logs += d.toString(); });
+
+    try {
+      let healthJson = null;
+      for (let i = 0; i < 40; i += 1) {
+        try {
+          const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+          if (res.ok) {
+            healthJson = await res.json();
+            break;
+          }
+        } catch {
+          // Wait until listening
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(healthJson, `PID 1 server did not come up in time. Logs:\n${logs}`);
+      assert.equal(healthJson.ok, true);
+      assert.ok(healthJson.memoryRssMb > 0);
+      assert.equal(healthJson.notifications?.queueDepth, 0);
+      assert.ok('telegramLastOkAt' in (healthJson.notifications || {}));
+      assert.ok('maxLastOkAt' in (healthJson.notifications || {}));
+    } finally {
+      child.kill('SIGTERM');
+      await new Promise((resolve) => {
+        const t = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 4000);
+        child.once('exit', () => { clearTimeout(t); resolve(); });
+      });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

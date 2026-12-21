@@ -239,7 +239,13 @@ export function createNotificationService({
 
   function markBlocked(platform, targetId, reason) {
     const key = `${platform}:${targetId}`;
-    blockedRecipients.set(key, Date.now() + BLOCKED_TTL_MS);
+    const now = Date.now();
+    if (blockedRecipients.size > 500) {
+      for (const [k, exp] of blockedRecipients) {
+        if (exp <= now) blockedRecipients.delete(k);
+      }
+    }
+    blockedRecipients.set(key, now + BLOCKED_TTL_MS);
     logger.warn(`[notify] Recipient unreachable (${key}), muting retries for 15m: ${scrubSecrets(reason, secrets)}`);
   }
 
