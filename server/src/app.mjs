@@ -323,21 +323,36 @@ export async function createServerApp({
 
   server.on('request', app);
 
-  botWorkers = startBotWorkers({ config, botHandler, maxBotContext, fetchFn });
-
   const effectiveBotMode = resolveEffectiveBotMode(config);
+  botWorkers = startBotWorkers({
+    config,
+    botHandler,
+    maxBotContext,
+    fetchFn,
+    onBotStateChange: ({ platform, state, mode, detail }) => {
+      if (effectiveBotMode === 'none') return;
+      const label = platform === 'telegram' ? 'Telegram-бот' : 'MAX-бот';
+      const text =
+        state === 'down'
+          ? `⚠️ ${label} потерял связь (${mode})${detail ? `: ${detail}` : ''}`
+          : `✅ ${label} восстановил связь (${mode})`;
+      void notifications.notifyAdminsEvent(text);
+    },
+  });
+
   console.log(
     `[startup] tz=${config.shop.timezone} db=${db.dialect} dataDirWritable=${writeCheck.ok} botMode=${effectiveBotMode} tg=${Boolean(config.telegramBotToken)} max=${Boolean(config.maxBotToken)} version=${buildInfo.version}`,
   );
   if (config.sessionSecret === 'lyubo-shaurma-dev-session-secret-change-me') {
     console.warn('[security] Default SESSION_SECRET is in use; configure a strong SESSION_SECRET in production.');
   }
+  const startStamp = formatShopLocalStamp(nowFn(), config.shop.timezone);
+  const startupNotice = `🟢 Сервер Любо-Шаурма запущен/перезапущен (${startStamp.localLabel}) · ${buildInfo.version}`;
+  if (effectiveBotMode !== 'none' && (config.telegramBotToken || config.maxBotToken)) {
+    void notifications.notifyAdminsEvent(startupNotice);
+  }
   if (config.backupChatId && config.telegramBotToken) {
-    const startStamp = formatShopLocalStamp(nowFn(), config.shop.timezone);
-    void notifications.sendTelegramMessageToChat(
-      config.backupChatId,
-      `🟢 Сервер Любо-Шаурма запущен/перезапущен (${startStamp.localLabel})`,
-    );
+    void notifications.sendTelegramMessageToChat(config.backupChatId, startupNotice);
   }
 
   return {

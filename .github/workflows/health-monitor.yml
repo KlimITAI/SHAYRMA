@@ -1,0 +1,80 @@
+name: External Server Health Monitor
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check production /api/health endpoint
+        env:
+          HEALTH_URL: https://shayrma-viktor1993.msk1.amvera.tech/api/health
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          MAX_BOT_TOKEN: ${{ secrets.MAX_BOT_TOKEN }}
+          ALERT_TG_CHAT_IDS: ${{ secrets.ALERT_TG_CHAT_IDS }}
+          ALERT_MAX_USER_IDS: ${{ secrets.ALERT_MAX_USER_IDS }}
+        run: |
+          node - <<'EOF'
+          async function checkOnce() {
+            const res = await fetch(process.env.HEALTH_URL, { signal: AbortSignal.timeout(12000) });
+            const text = await res.text();
+            let json = null;
+            try { json = JSON.parse(text); } catch {}
+            return { status: res.status, ok: Boolean(res.ok && json?.ok === true), json };
+          }
+
+          let outcome = null;
+          for (let i = 0; i < 2; i += 1) {
+            try {
+              outcome = await checkOnce();
+              if (outcome.ok) break;
+            } catch (err) {
+              outcome = { status: 0, ok: false, error: err?.message || String(err) };
+            }
+            if (i === 0) await new Promise((r) => setTimeout(r, 5000));
+          }
+
+          if (outcome?.ok) {
+            console.log('Health OK:', JSON.stringify({ status: outcome.status, version: outcome.json?.version, botMode: outcome.json?.botMode }));
+            process.exit(0);
+          }
+
+          const reason = outcome?.error || `HTTP ${outcome?.status || 0}`;
+          const msg = `🚨 СЕРВЕР «Любо-Шаурма» НЕ ОТВЕЧАЕТ (${reason})!\nURL: ${process.env.HEALTH_URL}\nПроверьте статус, логи и баланс на Amvera Cloud.`;
+          console.error(msg);
+
+          const tgIds = String(process.env.ALERT_TG_CHAT_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+          const maxIds = String(process.env.ALERT_MAX_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+
+          if (process.env.TELEGRAM_BOT_TOKEN && tgIds.length > 0) {
+            await Promise.allSettled(tgIds.map((chatId) =>
+              fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chat_id: chatId, text: msg }),
+                signal: AbortSignal.timeout(8000),
+              })
+            ));
+          }
+          if (process.env.MAX_BOT_TOKEN && maxIds.length > 0) {
+            await Promise.allSettled(maxIds.map((userId) =>
+              fetch(`https://platform-api.max.ru/messages?user_id=${encodeURIComponent(userId)}`, {
+                method: 'POST',
+                headers: { Authorization: process.env.MAX_BOT_TOKEN, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: msg }),
+                signal: AbortSignal.timeout(10000),
+              })
+            ));
+          }
+
+          if (!tgIds.length && !maxIds.length) {
+            console.log('Notice: ALERT_TG_CHAT_IDS / ALERT_MAX_USER_IDS secrets not configured in GitHub Repo Settings yet.');
+          }
+          process.exit(1);
+          EOF

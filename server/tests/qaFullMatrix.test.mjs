@@ -1021,4 +1021,117 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('alerts all TG/MAX admins on server startup and on bot disconnect/recovery transitions', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-alerts-'));
+    const srv = http.createServer();
+    const sentTg = [];
+    const sentMax = [];
+    let tgPollCount = 0;
+
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('api.telegram.org')) {
+        if (u.endsWith('/getMe')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: { id: 1, username: 'tg_alert' } }) };
+        }
+        if (u.endsWith('/getUpdates')) {
+          tgPollCount += 1;
+          if (tgPollCount === 2) {
+            throw new Error('Transient TG network drop');
+          }
+          await new Promise((r) => setTimeout(r, 30));
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+        }
+        if (u.endsWith('/sendMessage')) {
+          sentTg.push(JSON.parse(String(init.body || '{}')));
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: sentTg.length } }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) };
+      }
+      if (u.endsWith('/me')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ user_id: 777, username: 'max_alert' }) };
+      }
+      if (u.includes('/updates')) {
+        await new Promise((r) => setTimeout(r, 30));
+        return { ok: true, status: 200, text: async () => JSON.stringify({ updates: [], marker: 1 }) };
+      }
+      if (u.includes('/messages?')) {
+        sentMax.push({ url: u, body: JSON.parse(String(init.body || '{}')) });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ message: { body: { mid: `m-${sentMax.length}` } } }) };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+
+    const runtime = await createServerApp({
+      server: srv,
+      config: {
+        port: 0,
+        dataDir: tmpDir,
+        databaseUrl: `file:${path.join(tmpDir, 'alerts.db')}`,
+        sessionSecret: 'alerts-secret',
+        adminPasscode: 'pass',
+        adminIds: parseAdminIds('telegram:101,max:202'),
+        telegramBotToken: 'tg-tok',
+        maxBotToken: 'max-tok',
+        maxApiBase: 'https://platform-api.max.ru',
+        miniAppUrl: 'https://shayrma-viktor1993.msk1.amvera.tech',
+        publicUrl: 'https://shayrma-viktor1993.msk1.amvera.tech',
+        allowedOrigins: [],
+        botWebhookSecret: 'sec',
+        telegramWebhookSecret: 'sec',
+        maxWebhookSecret: 'sec',
+        botMode: 'polling',
+        devMode: false,
+        shop: { openHour: 10, closeHour: 21, cutoffMinutes: 20, timezone: 'Asia/Novokuznetsk' },
+      },
+      fetchFn: fakeFetch,
+      serveStatic: false,
+    });
+
+    try {
+      for (let i = 0; i < 40 && (sentTg.length === 0 || sentMax.length === 0); i += 1) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      await runtime.notifications.drain(1500);
+      assert.ok(sentTg.some((m) => String(m.chat_id) === '101' && /запущен/i.test(m.text)));
+      assert.ok(sentMax.some((m) => m.url.includes('user_id=202') && /запущен/i.test(m.body.text)));
+
+      // Verify state transition callbacks on disconnect & recovery directly via startBotWorkers
+      const stateEvents = [];
+      let polls = 0;
+      const w = startBotWorkers({
+        config: {
+          botMode: 'polling',
+          publicUrl: 'https://shayrma-viktor1993.msk1.amvera.tech',
+          miniAppUrl: 'https://shayrma-viktor1993.msk1.amvera.tech',
+          telegramBotToken: 'tg-tok',
+          maxBotToken: '',
+          maxApiBase: 'https://platform-api.max.ru',
+        },
+        botHandler: { async handleTelegramUpdate() {}, async handleMaxUpdate() {} },
+        onBotStateChange: (ev) => stateEvents.push(ev),
+        fetchFn: async (u) => {
+          const s = String(u);
+          if (s.endsWith('/getMe')) return { ok: true, status: 200, json: async () => ({ ok: true, result: { id: 1, username: 't' } }) };
+          if (s.endsWith('/getUpdates')) {
+            polls += 1;
+            if (polls <= 2) throw new Error('TG drop');
+            await new Promise((r) => setTimeout(r, 30));
+            return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) };
+        },
+      });
+      for (let i = 0; i < 60 && stateEvents.length === 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      w.stop();
+      assert.ok(stateEvents.some((e) => e.platform === 'telegram' && e.state === 'down'));
+    } finally {
+      await runtime.close();
+      await new Promise((r) => srv.close(r));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

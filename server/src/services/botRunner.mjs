@@ -12,9 +12,11 @@ export function startBotWorkers({
   maxBotContext = null,
   fetchFn = globalThis.fetch,
   webhookHealthIntervalMs = 5_000,
+  onBotStateChange = null,
 }) {
   let stopped = false;
   const activeTimers = new Set();
+  const hasBeenConnected = { telegram: false, max: false };
   const sleepInterruptible = (ms) =>
     new Promise((resolve) => {
       if (stopped) {
@@ -61,6 +63,24 @@ export function startBotWorkers({
     console.warn(
       `BOT_MODE=webhook requested, but valid HTTPS APP_URL/PUBLIC_URL is missing — falling back to "${effectiveMode}"`,
     );
+  }
+
+  function markBotConnection(platform, nextConnected, detail = null) {
+    const slot = botStatus[platform];
+    if (!slot) return;
+    const prev = slot.connected;
+    slot.connected = nextConnected;
+    if (nextConnected) {
+      const recovered = hasBeenConnected[platform] && prev === false;
+      hasBeenConnected[platform] = true;
+      if (recovered && typeof onBotStateChange === 'function') {
+        void onBotStateChange({ platform, state: 'recovered', mode: slot.mode, detail });
+      }
+      return;
+    }
+    if (hasBeenConnected[platform] && prev === true && typeof onBotStateChange === 'function') {
+      void onBotStateChange({ platform, state: 'down', mode: slot.mode, detail });
+    }
   }
 
   function refreshAggregateEffectiveMode() {
@@ -171,7 +191,7 @@ export function startBotWorkers({
             });
             botStatus.telegram.mode = 'webhook';
             refreshAggregateEffectiveMode();
-            botStatus.telegram.connected = true;
+            markBotConnection('telegram', true);
             console.log(
               `Telegram bot webhook configured: @${me.username} -> ${config.publicUrl}/api/webhooks/telegram/[SECRET]`,
             );
@@ -195,7 +215,7 @@ export function startBotWorkers({
         botStatus.telegram.mode = 'polling';
         refreshAggregateEffectiveMode();
         await tgCall('deleteWebhook', { drop_pending_updates: false });
-        botStatus.telegram.connected = true;
+        markBotConnection('telegram', true);
         console.log(`Telegram bot polling active: @${me.username} -> ${config.miniAppUrl}`);
 
         let offset = 0;
@@ -206,6 +226,7 @@ export function startBotWorkers({
               timeout: 25,
               allowed_updates: ['message', 'callback_query'],
             });
+            markBotConnection('telegram', true);
             for (const update of updates) {
               offset = Math.max(offset, Number(update.update_id || 0) + 1);
             }
@@ -222,15 +243,16 @@ export function startBotWorkers({
                 await sleepInterruptible(3500);
                 continue;
               }
-              botStatus.telegram.connected = false;
+              markBotConnection('telegram', false, cleanMsg);
               console.error('Telegram poll error:', cleanMsg);
               await sleepInterruptible(3000);
             }
           }
         }
       } catch (setupErr) {
-        botStatus.telegram.connected = false;
-        botStatus.telegram.lastError = scrubSecrets(setupErr);
+        const cleanErr = scrubSecrets(setupErr);
+        botStatus.telegram.lastError = cleanErr;
+        markBotConnection('telegram', false, cleanErr);
         if (!stopped) {
           console.error('Telegram setup retry in 3s:', botStatus.telegram.lastError);
           await sleepInterruptible(3000);
@@ -279,7 +301,7 @@ export function startBotWorkers({
               secret: config.maxWebhookSecret,
             });
           }
-          botStatus.max.connected = true;
+          markBotConnection('max', true);
           console.log(`MAX bot webhook configured: @${botStatus.max.username} -> ${config.publicUrl}/api/webhooks/max/[SECRET]`);
           return;
         }
@@ -290,7 +312,7 @@ export function startBotWorkers({
           }
         }
 
-        botStatus.max.connected = true;
+        markBotConnection('max', true);
         console.log(`MAX bot polling active: @${botStatus.max.username} -> ${appTarget}`);
         let marker = null;
         while (!stopped) {
@@ -301,6 +323,7 @@ export function startBotWorkers({
             });
             if (marker !== null) params.set('marker', String(marker));
             const res = await maxCall('GET', `/updates?${params.toString()}`);
+            markBotConnection('max', true);
             if (res?.marker !== undefined && res?.marker !== null) {
               marker = res.marker;
             }
@@ -312,15 +335,17 @@ export function startBotWorkers({
             }
           } catch (pollErr) {
             if (!stopped) {
-              botStatus.max.connected = false;
-              console.error('MAX poll error:', scrubSecrets(pollErr));
+              const cleanErr = scrubSecrets(pollErr);
+              markBotConnection('max', false, cleanErr);
+              console.error('MAX poll error:', cleanErr);
               await sleepInterruptible(3000);
             }
           }
         }
       } catch (setupErr) {
-        botStatus.max.connected = false;
-        botStatus.max.lastError = scrubSecrets(setupErr);
+        const cleanErr = scrubSecrets(setupErr);
+        botStatus.max.lastError = cleanErr;
+        markBotConnection('max', false, cleanErr);
         if (!stopped) {
           console.error('MAX setup retry in 5s:', botStatus.max.lastError);
           await sleepInterruptible(5000);
