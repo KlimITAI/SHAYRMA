@@ -6,13 +6,12 @@ import { scrubSecrets } from './config/secrets.mjs';
 loadServerEnv();
 const config = readServerConfig();
 
+console.log(
+  `[boot] Initializing Lyubo-Shaurma (pid=${process.pid}, node=${process.version}, port=${config.port}, dataDir=${config.dataDir})...`,
+);
+
 const server = http.createServer();
-const runtime = await createServerApp({ server, config });
-
-server.listen(config.port, '0.0.0.0', () => {
-  console.log(`Lyubo-Shaurma server listening on http://127.0.0.1:${config.port} (${runtime.db.dialect})`);
-});
-
+let runtime = null;
 let shuttingDown = false;
 
 async function shutdown(signal) {
@@ -31,7 +30,9 @@ async function shutdown(signal) {
 
   try {
     await Promise.race([httpClosed, new Promise((r) => setTimeout(r, 6000))]);
-    await runtime.close();
+    if (runtime) {
+      await runtime.close();
+    }
     console.log('Graceful shutdown complete.');
     process.exit(0);
   } catch (err) {
@@ -46,17 +47,41 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('uncaughtException', async (err) => {
   const scrubbed = scrubSecrets(err);
   console.error('uncaughtException:', scrubbed);
-  runtime.blackBox?.logError('uncaughtException', err);
-  await runtime.captureEmergencySnapshot('error', scrubbed);
-  await runtime.notifications
-    ?.notifyAdminsEvent(`🚨 Критическая ошибка сервера (uncaughtException). Снимок склада сохранён.`)
-    .catch(() => {});
+  runtime?.blackBox?.logError('uncaughtException', err);
+  if (runtime) {
+    await runtime.captureEmergencySnapshot('error', scrubbed);
+    await runtime.notifications
+      ?.notifyAdminsEvent(`🚨 Критическая ошибка сервера (uncaughtException). Снимок склада сохранён.`)
+      .catch(() => {});
+  }
   process.exit(1);
 });
 
 process.on('unhandledRejection', async (reason) => {
   const scrubbed = scrubSecrets(reason);
   console.error('unhandledRejection:', scrubbed);
-  runtime.blackBox?.logError('unhandledRejection', reason);
-  await runtime.captureEmergencySnapshot('error', scrubbed);
+  runtime?.blackBox?.logError('unhandledRejection', reason);
+  if (runtime) {
+    await runtime.captureEmergencySnapshot('error', scrubbed);
+  }
+});
+
+const bootStartedAt = Date.now();
+const slowBootTimer = setInterval(() => {
+  const elapsedSec = Math.round((Date.now() - bootStartedAt) / 1000);
+  console.warn(`[boot] Still waiting on startup initialization (${elapsedSec}s elapsed)...`);
+}, 15_000);
+if (typeof slowBootTimer.unref === 'function') slowBootTimer.unref();
+
+try {
+  runtime = await createServerApp({ server, config });
+} catch (err) {
+  clearInterval(slowBootTimer);
+  console.error('[boot] FATAL startup error:', scrubSecrets(err));
+  process.exit(1);
+}
+clearInterval(slowBootTimer);
+
+server.listen(config.port, '0.0.0.0', () => {
+  console.log(`Lyubo-Shaurma server listening on http://127.0.0.1:${config.port} (${runtime.db.dialect})`);
 });

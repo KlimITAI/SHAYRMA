@@ -120,6 +120,7 @@ export async function createServerApp({
   serveStatic = true,
   frontendDistDir = FRONTEND_DIST_DIR,
 }) {
+  const bootStartedAt = Date.now();
   const dataDir = config.dataDir || path.resolve(__dirname, '../../data');
   const writeCheck = checkDataDirWritable(dataDir);
   if (!writeCheck.ok) {
@@ -137,6 +138,9 @@ export async function createServerApp({
     nowFn,
   });
 
+  console.log(
+    `[boot] Opening database (${config.databaseUrl?.startsWith('postgres') ? 'postgres' : 'sqlite'}, dataWritable=${writeCheck.ok})...`,
+  );
   const db = await createDatabase({
     databaseUrl: config.databaseUrl,
     adminIds: config.adminIds,
@@ -144,6 +148,7 @@ export async function createServerApp({
     blackBox,
     nowFn,
   });
+  console.log(`[boot] Database ready in ${Date.now() - bootStartedAt}ms`);
 
   const currentIngredients = await db.listIngredients();
   const startupCheck = blackBox.verifyStartupStockIntegrity(currentIngredients);

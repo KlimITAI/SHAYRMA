@@ -72,7 +72,12 @@ export function createBackupService({
     }
   }
 
-  listBackups();
+  // Defer initial backup directory scan until after HTTP server startup to keep cold boot fast on network mounts.
+  let warmupTimer = setImmediate(() => {
+    warmupTimer = null;
+    listBackups();
+  });
+  if (typeof warmupTimer.unref === 'function') warmupTimer.unref();
 
   async function buildLogicalDumpPayload(now, safeReason) {
     const [catalog, ingredients, recipes, orders] = await Promise.all([
@@ -264,6 +269,10 @@ export function createBackupService({
   }
 
   function stop() {
+    if (warmupTimer) {
+      clearImmediate(warmupTimer);
+      warmupTimer = null;
+    }
     if (dailyTimer) {
       clearInterval(dailyTimer);
       dailyTimer = null;

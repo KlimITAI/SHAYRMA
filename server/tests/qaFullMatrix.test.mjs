@@ -1134,4 +1134,65 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('survives transient SQLite startup lock on WAL open and skips redundant pre_migration snapshots when up to date', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyubo-boot-resilience-'));
+    const dbPath = path.join(tmpDir, 'boot.db');
+
+    const holder = new DatabaseSync(dbPath);
+    holder.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY);');
+    holder.exec('BEGIN EXCLUSIVE');
+
+    const releaseTimer = setTimeout(() => {
+      try {
+        holder.exec('COMMIT');
+      } finally {
+        holder.close();
+      }
+    }, 350);
+
+    try {
+      const adapter = await openSqlAdapter(`file:${dbPath}`);
+      try {
+        const modeRow = await adapter.get('PRAGMA journal_mode;');
+        assert.equal(String(modeRow?.journal_mode || '').toLowerCase(), 'wal');
+      } finally {
+        await adapter.close();
+      }
+
+      // First boot creates initial schema + snapshot; second restart on up-to-date schema must skip pre_migration snapshot
+      const h1 = await startMatrixHarness({ dirOverride: tmpDir, existingDbPath: path.join(tmpDir, 'app.db') });
+      await h1.close();
+      const snapDir = path.join(tmpDir, 'stock_snapshots');
+      const preMigBefore = fs.readdirSync(snapDir).filter((f) => f.includes('pre_migration'));
+      assert.equal(preMigBefore.length, 0);
+
+      const h2 = await startMatrixHarness({ dirOverride: tmpDir, existingDbPath: path.join(tmpDir, 'app.db') });
+      await h2.close();
+      const preMigAfter = fs.readdirSync(snapDir).filter((f) => f.includes('pre_migration'));
+      assert.equal(preMigAfter.length, 0);
+
+      // Dropping a column simulates an older schema version that requires ALTER TABLE migration
+      const legacyDb = new DatabaseSync(path.join(tmpDir, 'app.db'));
+      legacyDb.exec('ALTER TABLE ingredients DROP COLUMN low_alert_active;');
+      legacyDb.close();
+
+      const h3 = await startMatrixHarness({ dirOverride: tmpDir, existingDbPath: path.join(tmpDir, 'app.db') });
+      await h3.close();
+      const preMigMigrated = fs.readdirSync(snapDir).filter((f) => f.includes('pre_migration'));
+      assert.equal(preMigMigrated.length, 1);
+    } finally {
+      clearTimeout(releaseTimer);
+      try {
+        holder.close();
+      } catch {
+        // Ignore if already closed
+      }
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+      } catch {
+        // Windows antivirus/indexer may hold transient directory lock in os.tmpdir()
+      }
+    }
+  });
 });

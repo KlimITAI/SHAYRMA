@@ -181,29 +181,51 @@ const USER_MIGRATION_COLUMNS = [
   ['blocked_at', 'TEXT'],
 ];
 
-async function applyAdditiveColumns(sql, tableName, columns) {
-  if (sql.dialect === 'postgres') {
+async function listMissingColumns(sql, tableSpecs) {
+  const missing = [];
+  for (const [tableName, columns] of tableSpecs) {
+    let existingNames;
+    if (sql.dialect === 'postgres') {
+      const rows = await sql.all(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ?`,
+        [tableName],
+      );
+      existingNames = new Set(rows.map((c) => c.column_name));
+    } else {
+      const rows = await sql.all(`PRAGMA table_info(${tableName})`);
+      existingNames = new Set(rows.map((c) => c.name));
+    }
     for (const [col, def] of columns) {
-      await sql.exec(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS ${col} ${def}`);
-    }
-    return;
-  }
-  const existingCols = await sql.all(`PRAGMA table_info(${tableName})`);
-  const colNames = new Set(existingCols.map((c) => c.name));
-  for (const [col, def] of columns) {
-    if (!colNames.has(col)) {
-      await sql.exec(`ALTER TABLE ${tableName} ADD COLUMN ${col} ${def}`);
+      if (!existingNames.has(col)) {
+        missing.push([tableName, col, def]);
+      }
     }
   }
+  return missing;
 }
 
 /**
  * Safely adds newer schema columns & indexes to existing SQLite / PostgreSQL databases without data loss.
  */
-export async function ensureSchemaMigrations(sql) {
-  await applyAdditiveColumns(sql, 'ingredients', INGREDIENT_MIGRATION_COLUMNS);
-  await applyAdditiveColumns(sql, 'orders', ORDER_MIGRATION_COLUMNS);
-  await applyAdditiveColumns(sql, 'users', USER_MIGRATION_COLUMNS);
+export async function ensureSchemaMigrations(sql, { beforeMigrate = null } = {}) {
+  const tableSpecs = [
+    ['ingredients', INGREDIENT_MIGRATION_COLUMNS],
+    ['orders', ORDER_MIGRATION_COLUMNS],
+    ['users', USER_MIGRATION_COLUMNS],
+  ];
+  const missingColumns = await listMissingColumns(sql, tableSpecs);
+
+  if (missingColumns.length > 0 && typeof beforeMigrate === 'function') {
+    await beforeMigrate();
+  }
+
+  for (const [tableName, col, def] of missingColumns) {
+    if (sql.dialect === 'postgres') {
+      await sql.exec(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS ${col} ${def}`);
+    } else {
+      await sql.exec(`ALTER TABLE ${tableName} ADD COLUMN ${col} ${def}`);
+    }
+  }
 
   const postMigrationIndexes = [
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency ON orders (idempotency_key)`,

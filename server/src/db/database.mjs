@@ -170,11 +170,11 @@ export async function createDatabase({
   }
 
   async function initSchemaAndSeed() {
-    await capturePreMigrationSnapshotIfExisting();
     for (const stmt of buildSchemaStatements(sql.dialect)) {
       await sql.exec(stmt);
     }
-    await ensureSchemaMigrations(sql);
+    // Capture a pre-migration stock snapshot only when schema columns are actually being migrated.
+    await ensureSchemaMigrations(sql, { beforeMigrate: capturePreMigrationSnapshotIfExisting });
 
     const defaultSettings = {
       wait_minutes: '15',

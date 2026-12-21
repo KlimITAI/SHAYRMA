@@ -104,12 +104,41 @@ export async function openSqlAdapter(databaseUrl) {
     fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
   }
   const sqlite = new DatabaseSync(filePath);
-  sqlite.exec('PRAGMA journal_mode = WAL;');
-  sqlite.exec('PRAGMA busy_timeout = 5000;');
-  sqlite.exec('PRAGMA synchronous = NORMAL;');
+  // Keep initial busy_timeout brief so WAL lock retries yield to the async event loop instead of freezing startup synchronously.
+  sqlite.exec('PRAGMA busy_timeout = 250;');
   sqlite.exec('PRAGMA foreign_keys = ON;');
   sqlite.exec('PRAGMA temp_store = MEMORY;');
-  sqlite.exec('PRAGMA wal_autocheckpoint = 1000;');
+
+  let walEnabled = false;
+  let lastWalErr = null;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      sqlite.exec('PRAGMA journal_mode = WAL;');
+      walEnabled = true;
+      break;
+    } catch (err) {
+      lastWalErr = err;
+      const msg = String(err?.message || err || '');
+      const isLockErr = /busy|locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg);
+      if (isLockErr && attempt < 7) {
+        await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+        continue;
+      }
+      break;
+    }
+  }
+  if (!walEnabled && lastWalErr) {
+    console.warn(
+      `[db] WAL journal mode unavailable on startup (${lastWalErr?.message || lastWalErr}), falling back to DELETE journal mode`,
+    );
+    sqlite.exec('PRAGMA journal_mode = DELETE;');
+  }
+
+  sqlite.exec('PRAGMA busy_timeout = 5000;');
+  sqlite.exec('PRAGMA synchronous = NORMAL;');
+  if (walEnabled) {
+    sqlite.exec('PRAGMA wal_autocheckpoint = 1000;');
+  }
   const rootExec = createSqliteExecutor(sqlite);
   let sqliteLockChain = Promise.resolve();
 
