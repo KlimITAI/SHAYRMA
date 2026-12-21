@@ -8,6 +8,6 @@ build:
   additionalCommands: npm run build
 
 run:
-  command: node server/src/index.mjs
+  command: node --disable-warning=ExperimentalWarning server/src/index.mjs
   persistenceMount: /data
   containerPort: 3001

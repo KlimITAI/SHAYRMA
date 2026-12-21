@@ -1,7 +1,18 @@
 import http from 'node:http';
-import { createServerApp } from './app.mjs';
-import { loadServerEnv, readServerConfig } from './config/env.mjs';
-import { scrubSecrets } from './config/secrets.mjs';
+
+const originalEmitWarning = process.emitWarning.bind(process);
+process.emitWarning = (warning, ...args) => {
+  const name = typeof warning === 'object' && warning ? warning.name : typeof args[0] === 'string' ? args[0] : '';
+  const msg = typeof warning === 'string' ? warning : String(warning?.message || '');
+  if (name === 'ExperimentalWarning' && /SQLite/i.test(msg)) {
+    return;
+  }
+  return originalEmitWarning(warning, ...args);
+};
+
+const { createServerApp } = await import('./app.mjs');
+const { loadServerEnv, readServerConfig } = await import('./config/env.mjs');
+const { scrubSecrets } = await import('./config/secrets.mjs');
 
 loadServerEnv();
 const config = readServerConfig();
@@ -67,6 +78,23 @@ process.on('unhandledRejection', async (reason) => {
 });
 
 const bootStartedAt = Date.now();
+const bootGateHandler = (_req, res) => {
+  res.writeHead(503, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Retry-After': '5',
+  });
+  res.end(JSON.stringify({ ok: false, status: 'starting', dbStatus: 'booting' }));
+};
+server.on('request', bootGateHandler);
+await new Promise((resolve, reject) => {
+  server.once('error', reject);
+  server.listen(config.port, '0.0.0.0', () => {
+    server.off('error', reject);
+    resolve();
+  });
+});
+
 const slowBootTimer = setInterval(() => {
   const elapsedSec = Math.round((Date.now() - bootStartedAt) / 1000);
   console.warn(`[boot] Still waiting on startup initialization (${elapsedSec}s elapsed)...`);
@@ -74,14 +102,15 @@ const slowBootTimer = setInterval(() => {
 if (typeof slowBootTimer.unref === 'function') slowBootTimer.unref();
 
 try {
-  runtime = await createServerApp({ server, config });
+  runtime = await createServerApp({
+    server,
+    config,
+    onBeforeMount: () => server.off('request', bootGateHandler),
+  });
 } catch (err) {
   clearInterval(slowBootTimer);
   console.error('[boot] FATAL startup error:', scrubSecrets(err));
   process.exit(1);
 }
 clearInterval(slowBootTimer);
-
-server.listen(config.port, '0.0.0.0', () => {
-  console.log(`Lyubo-Shaurma server listening on http://127.0.0.1:${config.port} (${runtime.db.dialect})`);
-});
+console.log(`Lyubo-Shaurma server ready on http://0.0.0.0:${config.port} (${runtime.db.dialect})`);

@@ -310,7 +310,7 @@ export function createPublicRoutes({
         identity = verifyTelegramInitData(initData, config.telegramBotToken);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Telegram auth error';
-        console.warn(`Auth session failed: platform=telegram reason=${scrubSecrets(msg)}`);
+        console.log(`Auth session failed: platform=telegram reason=${scrubSecrets(msg)}`);
         return res.status(401).json({
           error: `Ошибка авторизации Telegram: ${msg}`,
           fallbackToCode: true,
@@ -321,7 +321,7 @@ export function createPublicRoutes({
         identity = verifyMaxInitData(initData, config.maxBotToken);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'MAX auth error';
-        console.warn(`Auth session failed: platform=max reason=${scrubSecrets(msg)}`);
+        console.log(`Auth session failed: platform=max reason=${scrubSecrets(msg)}`);
         return res.status(401).json({
           error: `Ошибка авторизации MAX: ${msg}`,
           fallbackToCode: true,

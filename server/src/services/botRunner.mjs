@@ -179,7 +179,7 @@ export function startBotWorkers({
           if (isUnhealthyWebhookInfo(existingInfo, webhookUrl)) {
             fallbackToPolling = true;
             botStatus.telegram.lastError = `Webhook delivery failing (${existingInfo.last_error_message}), using polling`;
-            console.warn(
+            console.log(
               `Telegram webhook unhealthy on startup (${existingInfo.last_error_message}, pending=${existingInfo.pending_update_count || 0}) — falling back to polling`,
             );
           } else {
@@ -202,7 +202,7 @@ export function startBotWorkers({
               if (isUnhealthyWebhookInfo(healthInfo, webhookUrl, configuredAtSec)) {
                 fallbackToPolling = true;
                 botStatus.telegram.lastError = `Webhook delivery failing (${healthInfo.last_error_message}), switched to polling`;
-                console.warn(
+                console.log(
                   `Telegram webhook delivery stalled (${healthInfo.last_error_message}, pending=${healthInfo.pending_update_count || 0}) — switching Telegram bot to long-polling`,
                 );
                 break;
@@ -237,24 +237,24 @@ export function startBotWorkers({
             }
           } catch (pollErr) {
             if (!stopped) {
-              const cleanMsg = scrubSecrets(pollErr);
+              const cleanMsg = scrubSecrets(pollErr instanceof Error ? pollErr.message || pollErr.name : pollErr);
               if (/409|terminated by other getUpdates/i.test(cleanMsg)) {
                 botStatus.telegram.lastError = 'Ожидание завершения предыдущего процесса polling (409)';
                 await sleepInterruptible(3500);
                 continue;
               }
               markBotConnection('telegram', false, cleanMsg);
-              console.error('Telegram poll error:', cleanMsg);
+              console.warn('Telegram poll error:', cleanMsg);
               await sleepInterruptible(3000);
             }
           }
         }
       } catch (setupErr) {
-        const cleanErr = scrubSecrets(setupErr);
+        const cleanErr = scrubSecrets(setupErr instanceof Error ? setupErr.message || setupErr.name : setupErr);
         botStatus.telegram.lastError = cleanErr;
         markBotConnection('telegram', false, cleanErr);
         if (!stopped) {
-          console.error('Telegram setup retry in 3s:', botStatus.telegram.lastError);
+          console.warn('Telegram setup retry in 3s:', botStatus.telegram.lastError);
           await sleepInterruptible(3000);
         }
       }
@@ -335,19 +335,19 @@ export function startBotWorkers({
             }
           } catch (pollErr) {
             if (!stopped) {
-              const cleanErr = scrubSecrets(pollErr);
+              const cleanErr = scrubSecrets(pollErr instanceof Error ? pollErr.message || pollErr.name : pollErr);
               markBotConnection('max', false, cleanErr);
-              console.error('MAX poll error:', cleanErr);
+              console.warn('MAX poll error:', cleanErr);
               await sleepInterruptible(3000);
             }
           }
         }
       } catch (setupErr) {
-        const cleanErr = scrubSecrets(setupErr);
+        const cleanErr = scrubSecrets(setupErr instanceof Error ? setupErr.message || setupErr.name : setupErr);
         botStatus.max.lastError = cleanErr;
         markBotConnection('max', false, cleanErr);
         if (!stopped) {
-          console.error('MAX setup retry in 5s:', botStatus.max.lastError);
+          console.warn('MAX setup retry in 5s:', botStatus.max.lastError);
           await sleepInterruptible(5000);
         }
       }

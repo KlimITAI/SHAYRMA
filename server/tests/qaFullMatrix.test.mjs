@@ -1017,6 +1017,7 @@ describe('QA Matrix — Migrations, SQLite PRAGMAs, Concurrency Races, Webhooks,
       }
       assert.ok(healthJson, `PID 1 server did not come up in time. Logs:\n${logs}`);
       assert.equal(healthJson.ok, true);
+      assert.doesNotMatch(logs, /ExperimentalWarning/i);
       assert.ok(healthJson.memoryRssMb > 0);
       assert.equal(healthJson.notifications?.queueDepth, 0);
       assert.ok('telegramLastOkAt' in (healthJson.notifications || {}));

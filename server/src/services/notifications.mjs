@@ -285,6 +285,13 @@ export function createNotificationService({
     return name === 'TimeoutError' || name === 'AbortError' || /aborted|timeout/i.test(msg);
   }
 
+  function formatShortError(error) {
+    if (error instanceof Error) {
+      return scrubSecrets(error.message || error.name || 'Error', secrets);
+    }
+    return scrubSecrets(error, secrets);
+  }
+
   async function callTelegram(method, body, targetIdHint = '') {
     if (!config.telegramBotToken) return null;
     if (targetIdHint && isBlocked('telegram', targetIdHint)) return null;
@@ -351,14 +358,18 @@ export function createNotificationService({
         statusMetrics.telegramLastError = scrubSecrets(desc, secrets);
         return null;
       } catch (error) {
-        const msg = scrubSecrets(error, secrets);
+        const msg = formatShortError(error);
         statusMetrics.telegramLastError = msg;
         const maxRetriesOnError = isTimeoutLikeError(error) ? 1 : 2;
         if (!shuttingDown && attempt < maxRetriesOnError) {
           await sleep(250 * 2 ** attempt);
           continue;
         }
-        logger.error(`Telegram ${method} failed:`, msg);
+        if (isTimeoutLikeError(error)) {
+          logger.warn(`Telegram ${method} timeout after retries: ${msg}`);
+        } else {
+          logger.error(`Telegram ${method} failed: ${msg}`);
+        }
         return null;
       }
     }
@@ -424,14 +435,18 @@ export function createNotificationService({
         statusMetrics.maxLastError = scrubSecrets(text || `HTTP ${status}`, secrets);
         return null;
       } catch (error) {
-        const msg = scrubSecrets(error, secrets);
+        const msg = formatShortError(error);
         statusMetrics.maxLastError = msg;
         const maxRetriesOnError = isTimeoutLikeError(error) ? 1 : 2;
         if (!shuttingDown && attempt < maxRetriesOnError) {
           await sleep(250 * 2 ** attempt);
           continue;
         }
-        logger.error(`MAX ${method} ${pathAndQuery} failed:`, msg);
+        if (isTimeoutLikeError(error)) {
+          logger.warn(`MAX ${method} ${pathAndQuery} timeout after retries: ${msg}`);
+        } else {
+          logger.error(`MAX ${method} ${pathAndQuery} failed: ${msg}`);
+        }
         return null;
       }
     }

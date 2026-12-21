@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "npm install --include=dev --prefix frontend && npm run build --prefix frontend && npm install --omit=dev --prefix server",
-    "start": "node server/src/index.mjs",
+    "start": "node --disable-warning=ExperimentalWarning server/src/index.mjs",
     "test": "npm test --prefix bot && npm test --prefix server && npm test --prefix frontend",
     "test:e2e": "node --test --test-concurrency=1 tests/e2e/fullQaSuite.mjs tests/e2e/qaMatrix6Sessions.mjs"
   },

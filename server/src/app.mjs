@@ -119,6 +119,7 @@ export async function createServerApp({
   nowFn = () => new Date(),
   serveStatic = true,
   frontendDistDir = FRONTEND_DIST_DIR,
+  onBeforeMount = null,
 }) {
   const bootStartedAt = Date.now();
   const dataDir = config.dataDir || path.resolve(__dirname, '../../data');
@@ -344,6 +345,9 @@ export async function createServerApp({
     res.status(status).json({ error: err?.message || 'Ошибка сервера' });
   });
 
+  if (typeof onBeforeMount === 'function') {
+    onBeforeMount();
+  }
   server.on('request', app);
 
   const effectiveBotMode = resolveEffectiveBotMode(config);
