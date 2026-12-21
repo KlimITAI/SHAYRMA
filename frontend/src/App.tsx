@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, Lock } from 'lucide-react';
 import { AddConfirmDialog, type PendingCartAddition } from './components/AddConfirmDialog';
+import { DeveloperFooterCredit } from './components/DeveloperFooterCredit';
 import { Header, type ActiveAppView } from './components/Header';
 import { HeroSection } from './components/HeroSection';
 import { InfoStrip } from './components/InfoStrip';
@@ -1101,6 +1102,7 @@ function AppShell({
                 </button>
               ) : null}
               <div className="mt-2 text-[10px] text-[#70675D]/65 tabular-nums">{APP_VERSION}</div>
+              <DeveloperFooterCredit />
             </footer>
 
             <StickyCartBar
@@ -1225,7 +1227,8 @@ function AppShell({
 
         {isStaffWorkspace ? (
           <footer className="px-4 py-3 text-center text-[10px] text-[#70675D]/65 tabular-nums">
-            {APP_VERSION}
+            <div>{APP_VERSION}</div>
+            <DeveloperFooterCredit />
           </footer>
         ) : null}
 

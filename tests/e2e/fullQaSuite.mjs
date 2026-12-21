@@ -477,6 +477,10 @@ describe('Lyubo-Shaurma — Full 3-Session Browser QA Stress Suite (Blocks 1-6)'
       // BLOCK 2: Storefront & Cart (Session C — click every button at 390x844)
       // =========================================================================
       await assertNoHorizontalOverflow(sessionC.page, 'SessionC Storefront');
+      const devFooter = sessionC.page.getByTestId('developer-footer-credit');
+      await devFooter.waitFor();
+      await devFooter.getByText(/Разработчик Klim/).waitFor();
+      assert.equal(await devFooter.getByRole('link', { name: '@im_klim' }).getAttribute('href'), 'https://t.me/im_klim');
       await sessionC.page.getByRole('button', { name: 'Хит', exact: true }).click();
       assert.equal(await sessionC.page.locator('article').count(), 1);
       await sessionC.page.getByRole('button', { name: 'Острые', exact: true }).click();

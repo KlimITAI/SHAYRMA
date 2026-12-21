@@ -1,3 +1,5 @@
+export { DEVELOPER_CREDIT, getDeveloperCreditLine } from './developerCredit';
+
 export const BUILD_TIMESTAMP: string =
   typeof __BUILD_TIMESTAMP__ !== 'undefined' && __BUILD_TIMESTAMP__
     ? __BUILD_TIMESTAMP__

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { verifyMaxInitData, verifyTelegramInitData } from '../auth/platformVerify.mjs';
 import { signSessionToken } from '../auth/session.mjs';
+import { DEVELOPER_META } from '../config/developer.mjs';
 import { scrubSecrets } from '../config/secrets.mjs';
 import { SESSION_COOKIE_NAME, requireAuth } from '../middleware/auth.mjs';
 import { createRateLimiter } from '../middleware/security.mjs';
@@ -190,6 +191,7 @@ export function createPublicRoutes({
       lastBackupAt: backupStats.lastBackupAt || null,
       lastExternalBackupAt: backupStats.lastExternalBackupAt || null,
       dataWritable: Boolean(dataWritable),
+      developer: DEVELOPER_META.label,
       now: currentNow.toISOString(),
     });
   });
@@ -202,6 +204,7 @@ export function createPublicRoutes({
       version: info.version,
       buildTimestamp: info.buildTimestamp,
       serverTime: nowFn().toISOString(),
+      developer: DEVELOPER_META.label,
     });
   });
 

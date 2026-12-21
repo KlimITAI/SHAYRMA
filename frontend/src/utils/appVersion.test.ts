@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   APP_VERSION,
+  DEVELOPER_CREDIT,
   buildCacheBustedHref,
   checkAndReloadIfStale,
+  getDeveloperCreditLine,
 } from './appVersion';
 
 function createMemoryStorage() {
@@ -101,5 +103,13 @@ describe('appVersion & stale cache recovery', () => {
     );
     expect(second).toBe(false);
     expect(replace).toHaveBeenCalledTimes(1);
+  });
+
+  it('locks immutable developer credit metadata for Klim (@im_klim)', () => {
+    expect(Object.isFrozen(DEVELOPER_CREDIT)).toBe(true);
+    expect(DEVELOPER_CREDIT.name).toBe('Klim');
+    expect(DEVELOPER_CREDIT.telegramHandle).toBe('@im_klim');
+    expect(DEVELOPER_CREDIT.telegramUrl).toBe('https://t.me/im_klim');
+    expect(getDeveloperCreditLine()).toBe('Разработчик Klim · связь @im_klim Telegram');
   });
 });

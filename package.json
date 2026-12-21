@@ -2,6 +2,7 @@
   "name": "lyubo-shaurma",
   "private": true,
   "version": "1.0.0",
+  "author": "Klim (@im_klim Telegram)",
   "type": "module",
   "engines": {
     "node": ">=22.5.0"

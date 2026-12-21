@@ -2,6 +2,7 @@
   "name": "lyubo-shaurma-server",
   "private": true,
   "version": "1.0.0",
+  "author": "Klim (@im_klim Telegram)",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
